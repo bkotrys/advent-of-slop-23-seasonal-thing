@@ -1,32 +1,64 @@
-# My Advent of AI Slop entry
+# The Empty Place
 
-A template for [Advent of AI Slop](https://advent-of-slop.quesma.com): one small web page a day, 1 to 24 December
-2026, built with any AI tool and published on your own GitHub Pages. One copy of this template per day.
+A horror story for the browser, made for day 23, "Seasonal Thing", of
+[Advent of AI Slop](https://advent-of-slop.quesma.com).
 
-1. **Use this template** (the green button above) to make your own copy. Owner: you. Visibility: public. Name: the
-   one shown behind the day's door, such as `advent-of-slop-01-living-fishtank`.
-2. Switch on publishing, as below.
-3. Tell your coding agent what you want to build, and give it the instructions shown next to the day's idea.
+**Play it: https://bkotrys.github.io/advent-of-slop-23-seasonal-thing/**
 
-## Publishing
+At a Polish Christmas Eve supper one extra place is laid for an unexpected guest. It is the night before, there is a
+snowstorm outside, and somebody knocks.
 
-Every push to `main` publishes the page at `https://<you>.github.io/<repository>/`. GitHub needs it switched on
-once per repository:
+- There is no menu. You hold a candle. Look at a thing for a moment, or click it, and you go there: the front door,
+  the mirror or the barn.
+- Each path brings one guest to the table. After all three, supper begins.
+- Click or press a key once to hear it: browsers keep a page silent until then. Use headphones.
+- On a phone, drag or turn the phone to look around.
 
-- **Settings > Pages > Source: GitHub Actions**
-- or, with the GitHub CLI: `gh api -X POST "repos/{owner}/{repo}/pages" -f build_type=workflow`
+It is loud and dark, with sudden screams, faces close up and flickering light.
 
-If a "Publish" run failed before that, open it in the **Actions** tab and press **Re-run all jobs**.
+The mirror asks for the camera, so that you can see yourself in it. The picture is used inside the page only: it is
+not recorded and not sent anywhere. Without a camera the mirror shows the room without you.
 
-## More
+## Sources
 
-Step by step, from no GitHub account at all: [how to start](https://advent-of-slop.quesma.com/start/).
+- Wood, plaster, linen and snow surfaces, the furniture, the tableware, the mirror frame, the lantern, the stove and
+  the rat: scans and models from [Poly Haven](https://polyhaven.com), [CC0](https://polyhaven.com/license):
+  [old_wooden_floor_01](https://polyhaven.com/a/old_wooden_floor_01),
+  [raw_plank_wall](https://polyhaven.com/a/raw_plank_wall),
+  [clay_plaster](https://polyhaven.com/a/clay_plaster),
+  [weathered_planks](https://polyhaven.com/a/weathered_planks),
+  [rough_linen](https://polyhaven.com/a/rough_linen),
+  [snow_02](https://polyhaven.com/a/snow_02),
+  [painted_wooden_chair_01](https://polyhaven.com/a/painted_wooden_chair_01),
+  [painted_wooden_cabinet](https://polyhaven.com/a/painted_wooden_cabinet),
+  [ornate_mirror_01](https://polyhaven.com/a/ornate_mirror_01),
+  [vintage_grandfather_clock_01](https://polyhaven.com/a/vintage_grandfather_clock_01),
+  [hanging_picture_frame_01](https://polyhaven.com/a/hanging_picture_frame_01),
+  [barrel_stove](https://polyhaven.com/a/barrel_stove),
+  [wooden_lantern_01](https://polyhaven.com/a/wooden_lantern_01),
+  [carved_wooden_plate](https://polyhaven.com/a/carved_wooden_plate),
+  [wooden_bowl_01](https://polyhaven.com/a/wooden_bowl_01),
+  [wooden_spoon](https://polyhaven.com/a/wooden_spoon),
+  [jug_01](https://polyhaven.com/a/jug_01),
+  [wooden_bucket_01](https://polyhaven.com/a/wooden_bucket_01),
+  [street_rat](https://polyhaven.com/a/street_rat).
+- The carol: [Lulajże, Jezuniu](https://pl.wikipedia.org/wiki/Lulaj%C5%BCe,_Jezuniu), traditional, played from the
+  notes on Polish Wikipedia.
+- Finding the person in the camera picture:
+  [MediaPipe selfie segmentation](https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter).
+- Drawing: [three.js](https://threejs.org).
 
-It is Vite and TypeScript with pnpm, and a workflow that publishes every push to `main`. What you build is yours
-to choose. Details for you and your agent: [AGENTS.md](AGENTS.md).
+The guests, the cattle, the hand and every sound are made by the code in `src/figures.ts` and `bake/`.
+
+## How it was made
+
+Model: Claude Opus 5.6. Agent: Claude Code. Tokens: about 200,000 written and 500,000 read, plus 12 million read from cache.
+
+## Commands
 
 ```sh
 pnpm install
 pnpm dev      # http://localhost:5173/
-pnpm build
+pnpm build    # typecheck and build to dist/
+pnpm bake     # makes the shapes and the sounds in public/a again; needs ffmpeg
 ```

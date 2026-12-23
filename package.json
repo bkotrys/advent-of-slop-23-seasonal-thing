@@ -1,15 +1,21 @@
 {
-  "name": "advent-of-slop-entry",
+  "name": "the-empty-place",
   "type": "module",
   "private": true,
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "bake": "vite build --ssr bake/bake.ts --outDir node_modules/.bake --logLevel error && node node_modules/.bake/bake.js shapes voices"
   },
   "packageManager": "pnpm@11.5.2",
   "devDependencies": {
+    "@types/three": "~0.187.0",
     "typescript": "^7.0.2",
     "vite": "^8.3.8"
+  },
+  "dependencies": {
+    "@mediapipe/tasks-vision": "1.2.3",
+    "three": "0.187.0"
   }
 }
