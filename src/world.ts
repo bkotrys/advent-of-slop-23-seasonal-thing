@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { cow, grip, strands, trunk } from './figures';
-import { noise, sculpt } from './sdf';
+import { cow, grip, trunk } from './figures';
+import { strands } from './hair';
+import { noise, scans, sculpt } from './sdf';
+import { Words } from './words';
 
 export const DOOR = new THREE.Vector3(-1.15, 1.35, -3.1);
 export const MIRROR = new THREE.Vector3(2.5, 1.62, -1.4);
@@ -85,7 +87,7 @@ export class Flame {
           vec3 c = mix(vec3(1., .33, .05), vec3(1., .78, .38), core) * (2.2 + 7. * core);
           c = mix(c, vec3(.12, .25, 1.) * .9, smoothstep(.22, .0, t) * .8);
           c *= mix(.55, 1., smoothstep(.0, .35, t));
-          float halo = exp(-length(vec2(p.x * 1.1, (y - .45) * 1.7)) * 4.6) * .055;
+          float halo = exp(-length(vec2(p.x * 1.1, (y - .45) * 1.7)) * 4.6) * .03;
           gl_FragColor = vec4((c * body + vec3(1., .42, .12) * halo) * uPower, 1.); }`,
     }));
     this.mesh.frustumCulled = false;
@@ -100,7 +102,7 @@ export class Flame {
 }
 
 const brass = new THREE.MeshStandardMaterial({ color: 0x8a5f28, metalness: 1, roughness: 0.34 });
-export const wax = new THREE.MeshPhysicalMaterial({ color: 0xd9c39a, roughness: 0.42, emissive: 0xff8a3a, emissiveIntensity: 0.35, vertexColors: true });
+export const wax = new THREE.MeshPhysicalMaterial({ color: 0xd8c6a4, roughness: 0.42, emissive: 0xff8a3a, emissiveIntensity: 0.35, vertexColors: true });
 
 /** A wax candle that has burned for a while, its foot at the origin. */
 const candle = (h: number, r: number, seed: number): THREE.Mesh => {
@@ -134,24 +136,26 @@ export class World {
   readonly door = new THREE.Group();
   readonly hatch = new THREE.Group();
   readonly latch = new THREE.Group();
+  frost!: THREE.MeshStandardMaterial;
   readonly held = new THREE.Group();
   readonly heldFlame = new Flame(1);
   readonly tableFlames = [new Flame(1), new Flame(0.92)];
   readonly lantern = new THREE.Group();
   readonly lanternFlame = new Flame(1.9);
-  readonly heads: { root: THREE.Object3D; eyes: THREE.MeshStandardMaterial; rest: number }[] = [];
+  readonly heads: { root: THREE.Object3D; eyes: THREE.MeshStandardMaterial; rest: number; high: number; flank: THREE.Object3D; big: number }[] = [];
   readonly chairs: THREE.Object3D[] = [];
   readonly rat = new THREE.Group();
   readonly hour = { hand: null as THREE.Object3D | null, minute: null as THREE.Object3D | null };
   /** Your candle. Its shadows are most of the picture. */
-  readonly candle = new THREE.PointLight(0xffa766, 1, 0, 2);
-  readonly tableLight = new THREE.PointLight(0xffa05c, 1, 0, 2);
+  readonly candle = new THREE.PointLight(0xffb27a, 1, 0, 2);
+  readonly tableLight = new THREE.PointLight(0xffab70, 1, 0, 2);
   readonly stoveLight = new THREE.PointLight(0xff6a2a, 0.5, 5, 2);
   readonly starLight = new THREE.PointLight(0xff9a4c, 0, 0, 2);
   readonly moon = new THREE.DirectionalLight(0x8fb0e8, 0.9);
   readonly snow: THREE.Points<THREE.BufferGeometry, THREE.ShaderMaterial>;
   readonly dust: THREE.Points<THREE.BufferGeometry, THREE.ShaderMaterial>;
   mirrorFrame!: THREE.Object3D;
+  readonly words = new Words(0.03, 1.5, -3.1);
 
   constructor() {
     const { scene } = this;
@@ -165,7 +169,7 @@ export class World {
     this.candle.shadow.camera.near = 0.06;
     this.candle.shadow.camera.far = 14;
     this.candle.shadow.bias = -0.002;
-    this.candle.shadow.normalBias = 0.035;
+    this.candle.shadow.normalBias = 0.012;
     this.candle.shadow.radius = 5;
     this.moon.castShadow = true;
     this.moon.shadow.mapSize.set(2048, 2048);
@@ -184,7 +188,7 @@ export class World {
     if (place === 'house') {
       this.moon.position.set(9, 11, -17);
       this.moon.target.position.set(0, 0, -5);
-      this.moon.intensity = 0.55;
+      this.moon.intensity = 1.5;
     } else {
       this.moon.position.set(BARN.x - 15, 9, 5);
       this.moon.target.position.copy(BARN);
@@ -201,12 +205,14 @@ export class World {
       return g.scene;
     }));
     const [floor, wall, plaster, planks, linen, snow, chair, mirror, clock, plate, bowl, frame, lantern, cabinet, stove, jug, spoon, bucket, rat] = await Promise.all([
-      t(scanned('old_wooden_floor_01', { color: 0xa8a098 })), t(scanned('raw_plank_wall', { color: 0xa39c92 })), t(scanned('clay_plaster', { color: 0x9a9080 })),
-      t(scanned('weathered_planks', { color: 0xa09890 })), t(scanned('rough_linen', { color: 0xcfc6b4, side: THREE.DoubleSide })), t(scanned('snow_02')),
+      t(scanned('old_wooden_floor_01', { color: 0x8f918e })), t(scanned('raw_plank_wall', { color: 0x858b90 })), t(scanned('clay_plaster', { color: 0x9a9080 })),
+      t(scanned('weathered_planks', { color: 0x8f9290 })), t(scanned('rough_linen', { color: 0xcfc6b4, side: THREE.DoubleSide })), t(scanned('snow_02')),
       model('painted_wooden_chair_01'), model('ornate_mirror_01'), model('vintage_grandfather_clock_01'), model('carved_wooden_plate'),
       model('wooden_bowl_01'), model('hanging_picture_frame_01'), model('wooden_lantern_01'), model('painted_wooden_cabinet'),
       model('barrel_stove'), model('jug_01'), model('wooden_spoon'), model('wooden_bucket_01'), model('street_rat'),
     ]);
+    const cloth = linen as THREE.MeshStandardMaterial;
+    scans.linen = { d: cloth.map!, n: cloth.normalMap! };
     this.shell(floor, wall, plaster, planks);
     this.table(linen, planks, plate, bowl, jug, spoon);
     this.furnish(chair, mirror, clock, frame, cabinet, stove, bucket, rat);
@@ -227,7 +233,14 @@ export class World {
       // West: the way to the barn.
       block(D, H + 0.3, 2.07, -2.71, H / 2, -2.26, T), block(D, H + 0.3, 3.55, -2.71, H / 2, 1.5, T), block(D, H - 1.92, 0.95, -2.71, 1.92 + (H - 1.92) / 2, HATCH.z, T),
     ];
-    this.room.add(solidMesh(walls, wall));
+    this.room.add(solidMesh(walls, wall), this.words.mesh);
+    // The moon's light must not creep in where wall and floor meet: a second, unseen skin outside keeps it out.
+    const skin = new THREE.Mesh(mergeGeometries([
+      block(0.04, 3.4, 7, 2.79, 0.9, 0, T), block(0.04, 3.4, 2.2, -2.79, 0.9, -2.4, T), block(0.04, 3.4, 3.7, -2.79, 0.9, 1.6, T), block(5.9, 3.4, 0.04, 0, 0.9, 3.29, T), block(6, 0.04, 7, 0, 2.66, 0, T),
+      block(1.35, 3.4, 0.04, -2.3, 0.9, -3.29, T), block(1.36, 3.4, 0.04, 0.015, 0.9, -3.29, T), block(1.25, 3.4, 0.04, 2.33, 0.9, -3.29, T), block(1, 1.3, 0.04, WINDOW.x, 0.32, -3.29, T), block(1, 0.7, 0.04, WINDOW.x, 2.35, -3.29, T), block(1, 0.6, 0.04, DOOR.x, 2.34, -3.29, T),
+    ]), new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, side: THREE.DoubleSide }));
+    skin.castShadow = true;
+    this.room.add(skin);
     this.room.add(solidMesh(block(5.8, 0.24, 6.8, 0, H + 0.12, 0, 1.4, true), planks));
     const beams = [-2.2, -0.75, 0.75, 2.2].map((z) => block(5.4, 0.17, 0.15, 0, H - 0.08, z, 1.1, true));
     // Posts, lintels and sills.
@@ -287,6 +300,7 @@ export class World {
     frost.colorSpace = THREE.SRGBColorSpace;
     const pane = new THREE.Mesh(new THREE.PlaneGeometry(1, 1.02), new THREE.MeshStandardMaterial({ map: frost, transparent: true, roughness: 0.25, depthWrite: false }));
     pane.position.set(w, 1.48, -3.215);
+    this.frost = pane.material;
     this.room.add(pane);
     void plaster;
     const oven = solidMesh([block(1.25, 1.2, 1.1, -1.95, 0.6, 2.62, 1.3), block(0.95, 1.3, 0.8, -2.12, 1.8, 2.75, 1.3)], plaster);
@@ -323,13 +337,14 @@ export class World {
     const line = new THREE.BufferGeometry();
     const pts: number[] = [], ns: number[] = [];
     for (let i = 0; i < 500; i++) {
-      const s = i % 2 ? 1 : -1, x = (Math.random() * 2 - 1) * 0.5 - 0.3;
+      // In wisps, not in a row.
+      const s = i % 2 ? 1 : -1, x = [-0.78, -0.55, -0.16, 0.34, 0.6][i % 5]! + (Math.random() + Math.random() - 1) * [0.05, 0.16, 0.04, 0.1, 0.03][i % 5]! * 2;
       pts.push(cx + x, top + 0.006, cz + s * (hz - 0.02));
-      ns.push(0, 0.1, s);
+      ns.push((Math.random() - 0.5) * 1.2, (Math.random() - 0.4) * 0.8, s);
     }
     line.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
     line.setAttribute('normal', new THREE.Float32BufferAttribute(ns, 3));
-    const hay = strands(line, { count: 190, length: 0.12, width: 0.001, fall: 0.5, colors: [[0.5, 0.38, 0.17], [0.28, 0.2, 0.08]] });
+    const hay = strands('', line, { count: 190, length: 0.085, width: 0.0009, fall: 0.35, lie: 0, tuft: 0, curl: 0.15, colors: [[0.5, 0.38, 0.17], [0.28, 0.2, 0.08]] });
     this.room.add(hay);
 
     const beet = new THREE.MeshPhysicalMaterial({ color: 0x2c0206, roughness: 0.04, clearcoat: 1 });
@@ -550,7 +565,7 @@ export class World {
     const earth = floor.clone();
     earth.color.set(0x2e241a);
     barn.add(solidMesh(ground, earth));
-    const hay = strands(ground, { count: 15000, length: 0.2, width: 0.0017, fall: 0.62, colors: [[0.42, 0.31, 0.13], [0.2, 0.14, 0.06]] });
+    const hay = strands('', ground, { count: 52000, length: 0.24, width: 0.0026, fall: 0.12, lie: 0, tuft: 0, curl: 0.25, strewn: true, colors: [[0.4, 0.32, 0.18], [0.16, 0.12, 0.065]] });
     barn.add(hay);
 
     [[-1, -2.2, 1], [-1, -0.2, 0.93], [-1, 1.8, 1.05], [1, -2.2, 1.04], [1, -0.2, 1], [1, 1.8, 0.95]].forEach(([s, z, k], i) => {
@@ -566,7 +581,7 @@ export class World {
       }
       const rest = Math.PI - s! * 0.25;
       neck.rotation.y = rest;
-      this.heads.push({ root: neck, eyes, rest });
+      this.heads.push({ root: neck, eyes, rest, high: neck.position.y, flank: body, big: 1.12 * k! });
     });
     // Moonlight between the boards, seen in the dust.
     const beams: number[] = [], fade: number[] = [];

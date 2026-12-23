@@ -1,12 +1,17 @@
 import * as THREE from 'three';
-import { ball, egg, named, noise, rod, sculpt, smax, smin, solid, taped } from './sdf';
+import { ball, egg, named, noise, rod, sculpt, shade, smax, smin, solid, tape } from './sdf';
 import type { Paint, Sdf } from './sdf';
 import { gaze } from './eyes';
+import { Body } from './body';
+import { strands } from './hair';
+import type { Coat } from './hair';
 
 // The carolers: kolędnicy, who go from house to house in masks. The goat, the straw bear, Death, and two in sacks.
 
 export type Who = 'goat' | 'bear' | 'death' | 'sack' | 'child';
-export type Figure = { who: Who; root: THREE.Group; head: THREE.Group; jaw: THREE.Object3D | null; eyes: THREE.MeshStandardMaterial; balls: THREE.Object3D[]; height: number };
+export type Figure = { who: Who; root: THREE.Group; head: THREE.Group; jaw: THREE.Object3D | null; eyes: THREE.MeshStandardMaterial; balls: THREE.Object3D[]; height: number;
+  /** Inside the head and the body, for the small movements that go on under what the story asks for. */
+  skull: THREE.Group; body: Body; prop: THREE.Object3D | null };
 
 type Rgb = [number, number, number];
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
@@ -24,57 +29,19 @@ const mesh = (g: THREE.BufferGeometry, m: THREE.Material): THREE.Mesh => {
 };
 
 const carved = solid({ grain: [95, 14, 60], bump: 0.004, roughness: 0.62, contrast: 0.75 });
-const bone = solid({ grain: [60, 24, 60], bump: 0.0016, roughness: 0.5, contrast: 0.4 });
-const skin = solid({ grain: [90, 60, 90], bump: 0.0016, roughness: 0.55, contrast: 0.35 });
-const cloth = solid({ grain: [70, 26, 70], bump: 0.0011, roughness: 0.95, weave: 420, contrast: 0.7, double: true });
-const burlap = solid({ grain: [60, 60, 60], bump: 0.0016, roughness: 1, weave: 270, contrast: 0.85, double: true });
+const bone = solid({ grain: [130, 90, 130], bump: 0.0011, roughness: 0.56, contrast: 0.75, crack: 1 });
+/** Bare skin on a muzzle: pores, creases, and wet. */
+const snout = solid({ grain: [330, 300, 330], bump: 0.0011, roughness: 0.46, contrast: 0.7, crack: 0.6 });
+const skin = (body: Body, i: number): THREE.Material => solid({ grain: [90, 60, 90], bump: 0.0016, roughness: 0.55, contrast: 0.35, fingers: body.fingers[i]! });
+const woven = { grain: [70, 26, 70] as Rgb, bump: 0.0006, roughness: 0.95, contrast: 0.45, double: true, scan: { name: 'linen', size: 0.3, deep: 0.9 } };
+const cloth = solid({ ...woven, loose: 0.012 });
+const burlap = solid({ grain: [60, 60, 60], bump: 0.0008, roughness: 1, contrast: 0.5, double: true, scan: { name: 'linen', size: 0.62, deep: 1.5 } });
+/** An old glove: greased, cracked where it bends. */
+const leather = solid({ grain: [260, 210, 260], bump: 0.0008, roughness: 0.86, contrast: 0.6, crack: 0.9 });
+const wool = solid({ grain: [420, 420, 420], bump: 0.0011, roughness: 1, contrast: 0.7, double: true, scan: { name: 'linen', size: 0.24, deep: 1.1 } });
 
-/** Strands standing off a surface and falling with their weight: straw, sheepskin, hay. */
-export const strands = (
-  from: THREE.BufferGeometry,
-  o: { count: number; length: number; width: number; fall: number; colors: [Rgb, Rgb]; keep?: (x: number, y: number, z: number) => boolean },
-): THREE.Mesh =>
-  mesh(taped(() => tufts(from, o)), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, side: THREE.DoubleSide }));
-
-const tufts = (from: THREE.BufferGeometry, o: Parameters<typeof strands>[1]): THREE.BufferGeometry => {
-  const p = from.getAttribute('position'), n = from.getAttribute('normal');
-  const pos: number[] = [], nor: number[] = [], col: number[] = [], idx: number[] = [];
-  const dir = new THREE.Vector3(), side = new THREE.Vector3(), out = new THREE.Vector3(), at = new THREE.Vector3();
-  for (let i = 0; i < o.count; i++) {
-    const v = Math.floor(Math.random() * p.count);
-    at.fromBufferAttribute(p, v);
-    if (o.keep && !o.keep(at.x, at.y, at.z)) continue;
-    out.fromBufferAttribute(n, v);
-    dir.copy(out).multiplyScalar(0.55 + Math.random() * 0.5);
-    dir.x += (Math.random() - 0.5) * 0.7; dir.y += (Math.random() - 0.5) * 0.7; dir.z += (Math.random() - 0.5) * 0.7;
-    dir.normalize();
-    side.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).cross(dir).normalize().multiplyScalar(o.width * (0.6 + Math.random() * 0.8));
-    const length = o.length * (0.45 + Math.random() * 0.8);
-    const tone = Math.random();
-    const base = pos.length / 3;
-    for (let s = 0; s <= 2; s++) {
-      const u = s / 2, w = 1 - u * 0.75;
-      const x = at.x + dir.x * length * u, y = at.y + dir.y * length * u - o.fall * length * u * u, z = at.z + dir.z * length * u;
-      const c = blend(o.colors[0], o.colors[1], tone);
-      const lit = 0.3 + 0.7 * u;
-      for (const q of [-1, 1]) {
-        pos.push(x + side.x * w * q, y + side.y * w * q, z + side.z * w * q);
-        nor.push(out.x + side.x * 90 * q * 0.4, out.y + 0.15, out.z + side.z * 90 * q * 0.4);
-        col.push(c[0] * lit, c[1] * lit, c[2] * lit);
-      }
-      if (s < 2) {
-        const a = base + s * 2;
-        idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
-      }
-    }
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  g.setIndex(idx);
-  return g;
-};
+/** Hair on a surface; the same animal grows it only once. */
+const furred = (from: THREE.BufferGeometry, o: Coat): THREE.Mesh => strands(tape.name ? `${tape.name}:${o.count}:${o.length}` : '', from, o);
 
 type Pose = { shoulder: number; hem: number; wide: number; stoop: number; seed: number; hands: [Rgb, Rgb]; bend: number };
 
@@ -109,7 +76,7 @@ const robe = (o: Pose, paint: Paint): THREE.BufferGeometry =>
 
 /** A long hand, a little clawed. It hangs from the wrist along -y, its palm towards +z. */
 let handShape: THREE.BufferGeometry | null = null;
-export const hand = (left: boolean): THREE.Mesh => {
+const hand = (left: boolean, m: THREE.Material): THREE.Mesh => {
   handShape ??= named('hand', () => {
     const fingers: Rgb[][] = [
       [[0.036, -0.075, 0], [0.043, -0.125, 0.012], [0.041, -0.162, 0.034], [0.036, -0.186, 0.058]],
@@ -136,7 +103,7 @@ export const hand = (left: boolean): THREE.Mesh => {
     return sculpt(f, [-0.06, -0.23, -0.04], [0.09, 0.06, 0.085], 0.0036, (x, y, z) =>
       blend([0.09, 0.07, 0.06], blend([0.44, 0.39, 0.33], [0.3, 0.27, 0.26], 0.5 + 0.5 * noise(x * 60, y * 60, z * 60)), step(0.006, 0.04, tip(x, y, z))), 0.012);
   });
-  const made = mesh(handShape, skin);
+  const made = mesh(handShape, m);
   if (left) made.scale.x = -1;
   return made;
 };
@@ -208,9 +175,15 @@ const goatHead = (m: THREE.Material): { head: THREE.Group; jaw: THREE.Object3D }
     if (hornAt(x, y, z) < skull(x, y, z)) return blend([0.2, 0.15, 0.1], [0.05, 0.04, 0.035], step(0.15, 0.4, y));
     const worn = step(-0.1, 0.5, noise(x * 26, y * 26, z * 26));
     const black: Rgb = [0.045, 0.034, 0.028], wood: Rgb = [0.23, 0.13, 0.07];
-    const c = blend(black, wood, worn * 0.75);
+    const c = blend(blend(black, wood, worn * 0.4), [0.034, 0.025, 0.023], step(0.215, 0.255, z) * 0.85);
     return blend(c, [0.05, 0.006, 0.005], step(-0.105, -0.13, y) * step(0.12, 0.2, z) * 0.6);
-  }, 0.03), carved));
+  }, 0.03), snout));
+  const hide = (head.children[0] as THREE.Mesh).geometry;
+  const lids = (x: number, y: number, z: number): number => Math.hypot(Math.abs(x) - 0.07, y - 0.062, z - 0.092);
+  head.add(furred(hide, { count: 62000, length: 0.017, width: 0.00042, fall: 0.35, lie: 1.5, tuft: 0.5, colors: [[0.03, 0.021, 0.016], [0.2, 0.135, 0.085]],
+    keep: (x, y, z) => hornAt(x, y, z) > 0.006 && lids(x, y, z) > 0.031 && !(z > 0.235 && y < -0.08) && !(y < -0.125 && z > 0.05) }));
+  head.add(furred(hide, { count: 9000, length: 0.12, width: 0.0006, fall: 0.8, tuft: 0.9, colors: [[0.03, 0.02, 0.016], [0.24, 0.18, 0.13]], cast: true,
+    keep: (x, y, z) => hornAt(x, y, z) > 0.008 && ((Math.abs(x) < 0.05 && y > 0.12 && z < 0.09) || (y < -0.07 && z < 0.1 && z > -0.02)) }));
   eyes(head, m, 0.066, 0.062, 0.078, 0.0205);
   head.add(teeth(7, (t) => {
     const a = (t - 0.5) * 2.3;
@@ -226,7 +199,9 @@ const goatHead = (m: THREE.Material): { head: THREE.Group; jaw: THREE.Object3D }
   }, [-0.08, -0.17, -0.06], [0.08, 0.03, 0.22], 0.0058, (x, y, z) => {
     const c = blend([0.05, 0.037, 0.03], [0.2, 0.115, 0.06], step(-0.1, 0.5, noise(x * 26, y * 26, z * 26)));
     return blend(c, [0.045, 0.004, 0.004], step(0.045, 0.02, Math.abs(x)) * step(-0.1, -0.06, y));
-  }, 0.03), carved));
+  }, 0.03), snout));
+  jaw.add(furred((jaw.children[0] as THREE.Mesh).geometry, { count: 9000, length: 0.014, width: 0.00042, fall: 0.4, lie: 1.2, colors: [[0.03, 0.021, 0.016], [0.16, 0.11, 0.07]], keep: (x, y, z) => y < -0.075 || Math.abs(x) > 0.036 || z < 0 }));
+  jaw.add(furred((jaw.children[0] as THREE.Mesh).geometry, { count: 5000, length: 0.13, width: 0.0006, fall: 0.75, tuft: 1, curl: 0.8, colors: [[0.05, 0.036, 0.028], [0.3, 0.23, 0.17]], cast: true, keep: (_x, y, z) => y < -0.118 && z > 0.07 }));
   jaw.add(teeth(7, (t) => {
     const a = (t - 0.5) * 2.3;
     return [Math.sin(a) * 0.027, -0.083, 0.158 + Math.cos(a) * 0.027];
@@ -252,11 +227,13 @@ const bearHead = (m: THREE.Material): { head: THREE.Group; jaw: THREE.Object3D }
     if (egg(x, y, z, 0, 0.026, 0.222, 0.03, 0.02, 0.018) < 0.006) return [0.02, 0.017, 0.015];
     const mouth = step(-0.02, -0.045, y) * step(0.09, 0.14, z) * step(0.075, 0.04, Math.abs(x));
     return blend(blend([0.035, 0.022, 0.015], [0.14, 0.078, 0.042], step(-0.3, 0.6, noise(x * 24, y * 24, z * 24))), [0.05, 0.004, 0.004], mouth);
-  }, 0.03), carved));
+  }, 0.03), snout));
   eyes(head, m, 0.056, 0.079, 0.0995, 0.0155);
   const pelt = head.children[0] as THREE.Mesh;
-  head.add(strands(pelt.geometry, { count: 26000, length: 0.034, width: 0.0011, fall: 0.75, colors: [[0.02, 0.013, 0.009], [0.13, 0.075, 0.04]],
-    keep: (x, y, z) => z < 0.185 && Math.hypot(Math.abs(x) - 0.057, y - 0.082, z - 0.125) > 0.034 && !(y < -0.015 && z > 0.1) && noise(x * 13, y * 13, z * 13) < 0.42 }));
+  head.add(furred(pelt.geometry, { count: 60000, length: 0.034, width: 0.0006, fall: 0.35, lie: 0.9, tuft: 0.8, colors: [[0.02, 0.013, 0.009], [0.15, 0.085, 0.045]],
+    keep: (x, y, z) => z < 0.185 && Math.hypot(Math.abs(x) - 0.057, y - 0.082, z - 0.125) > 0.034 && !(y < -0.015 && z > 0.1) && noise(x * 13, y * 13, z * 13) < 0.5 }));
+  head.add(furred(pelt.geometry, { count: 16000, length: 0.008, width: 0.0004, fall: 0.3, lie: 1.6, colors: [[0.03, 0.02, 0.014], [0.13, 0.08, 0.05]],
+    keep: (x, y, z) => z >= 0.1 && y > -0.03 && egg(x, y, z, 0, 0.026, 0.222, 0.03, 0.02, 0.018) > 0.006 && Math.hypot(Math.abs(x) - 0.057, y - 0.082, z - 0.125) > 0.028 }));
   const arc = (y: number): ((t: number) => Rgb) => (t) => {
     const a = (t - 0.5) * 2.4;
     return [Math.sin(a) * 0.042, y, 0.165 + Math.cos(a) * 0.042];
@@ -270,7 +247,8 @@ const bearHead = (m: THREE.Material): { head: THREE.Group; jaw: THREE.Object3D }
     return d + 0.003 * noise(x * 34, y * 26, z * 34) + 0.0014 * noise(x * 90, y * 60, z * 90);
   }, [-0.13, -0.17, -0.06], [0.13, 0.04, 0.24], 0.0062, (x, y, z) =>
     blend(blend([0.045, 0.027, 0.017], [0.15, 0.085, 0.045], step(-0.3, 0.6, noise(x * 24, y * 24, z * 24))), [0.04, 0.004, 0.003], step(-0.092, -0.082, y) * step(0.06, 0.03, Math.abs(x)))
-  , 0.03), carved));
+  , 0.03), snout));
+  jaw.add(furred((jaw.children[0] as THREE.Mesh).geometry, { count: 12000, length: 0.022, width: 0.0005, fall: 0.4, colors: [[0.02, 0.013, 0.009], [0.14, 0.08, 0.045]], keep: (x, y, z) => y < -0.095 || z < 0.06 || Math.abs(x) > 0.055 }));
   jaw.add(teeth(8, arc(-0.09), 0.019, false));
   head.add(jaw);
   return { head, jaw };
@@ -342,6 +320,7 @@ const sackHead = (m: THREE.Material, seed: number): THREE.Group => {
     }
     return c;
   }, 0.026), burlap));
+  head.add(furred((head.children[0] as THREE.Mesh).geometry, { count: 1300, length: 0.009, width: 0.0001, fall: 0.2, lie: 0.5, tuft: 0, curl: 1, rough: 0.9, colors: [[0.14, 0.1, 0.06], [0.4, 0.31, 0.2]] }));
   const rope = mesh(new THREE.TorusGeometry(0.073, 0.0085, 8, 30), new THREE.MeshStandardMaterial({ color: 0x3a2b18, roughness: 1 }));
   rope.rotation.x = Math.PI / 2 + 0.06;
   rope.position.y = -0.098;
@@ -389,7 +368,7 @@ export const figure = (who: Who): Figure => named(who, () => dress(who));
 const dress = (who: Who): Figure => {
   const root = new THREE.Group();
   const m = gaze(who === 'goat' ? 'goat' : 'human');
-  const wool: [Rgb, Rgb] = [[0.035, 0.028, 0.024], [0.13, 0.1, 0.075]];
+  const fleece: [Rgb, Rgb] = [[0.035, 0.028, 0.024], [0.13, 0.1, 0.075]];
   const spec: Record<Who, Pose & { neck: Rgb; tilt: number }> = {
     goat: { shoulder: 1.56, hem: 0.36, wide: 1.12, stoop: 0.17, seed: 1, hands: [[-0.33, 0.78, 0.2], [0.33, 0.8, 0.22]], bend: 0.05, neck: [0, 1.79, 0.25], tilt: 0.12 },
     bear: { shoulder: 1.6, hem: 0.4, wide: 1.35, stoop: 0.09, seed: 2, hands: [[-0.42, 0.8, 0.12], [0.42, 0.8, 0.12]], bend: 0.08, neck: [0, 1.76, 0.14], tilt: 0.08 },
@@ -408,25 +387,31 @@ const dress = (who: Who): Figure => {
     // Wet and dirty at the hem.
     return blend([0.04, 0.032, 0.026], c, step(0.02, 0.4 + 0.1 * noise(x * 8, 1, z * 8), y));
   });
-  root.add(mesh(body, cloth));
-  if (who === 'goat') root.add(strands(body, { count: 9500, length: 0.1, width: 0.0022, fall: 0.8, colors: wool }));
+  const under = new Body(o.shoulder, o.wide, o.stoop, o.bend, o.hands);
+  const dressed = mesh(body, solid({ ...woven, loose: 0.012, body: under }));
+  dressed.customDepthMaterial = dressed.customDistanceMaterial = shade(0.012, under);
+  dressed.frustumCulled = false;
+  root.add(dressed);
+  if (who === 'goat') root.add(furred(body, { count: 90000, length: 0.1, width: 0.0008, fall: 0.75, lie: 0.6, tuft: 1, curl: 1, rough: 0.7, colors: fleece, loose: 0.012, body: under, cast: true, keep: (_x, y) => y > 0.04 }));
   if (who === 'bear') {
     const straw: [Rgb, Rgb] = [[0.5, 0.35, 0.14], [0.24, 0.15, 0.06]];
-    root.add(strands(body, { count: 8200, length: 0.27, width: 0.0028, fall: 0.95, colors: straw }));
+    root.add(furred(body, { count: 42000, length: 0.24, width: 0.0017, fall: 0.8, lie: 0.9, tuft: 0.7, curl: 0.12, colors: straw, loose: 0.012, body: under, cast: true, keep: (_x, y) => y > 0.1 }));
     for (const y of [0.5, 0.95, 1.3]) {
       const tie = mesh(new THREE.TorusGeometry(0.36 - y * 0.04, 0.016, 8, 40), new THREE.MeshStandardMaterial({ color: 0x4a3216, roughness: 1 }));
       tie.scale.y = 0.8;
       tie.rotation.x = Math.PI / 2;
       tie.position.set(0, y, 0.09 * (y / 1.6) ** 2);
       root.add(tie);
+      under.pin(tie);
     }
   }
   for (const s of [0, 1] as const) {
-    const h = hand(s === 0);
+    const h = hand(s === 0, skin(under, s));
     h.position.set(o.hands[s][0], o.hands[s][1] - 0.075, o.hands[s][2] + 0.005);
     h.scale.multiplyScalar(who === 'child' ? 0.8 : 1.18);
     h.rotation.set(s === 1 && (who === 'death' || who === 'sack') ? -1.2 : -0.12, 0, (s ? 1 : -1) * 0.1);
     root.add(h);
+    under.pin(h, s ? 1 : -1);
   }
 
   let head: THREE.Group, jaw: THREE.Object3D | null = null;
@@ -440,9 +425,10 @@ const dress = (who: Who): Figure => {
   hold.scale.setScalar(who === 'goat' ? 1.18 : who === 'bear' ? 1.12 : who === 'child' ? 0.92 : 1.06);
   hold.add(head);
   root.add(hold);
+  under.pin(hold);
 
-  if (who === 'goat') head.add(strands(head.children[0] instanceof THREE.Mesh ? head.children[0].geometry : body, {
-    count: 5200, length: 0.085, width: 0.0014, fall: 0.7, colors: wool, keep: (_x, y, z) => z < 0.02 && y < 0.14 && y > -0.2,
+  if (who === 'goat') head.add(furred(head.children[0] instanceof THREE.Mesh ? head.children[0].geometry : body, {
+    count: 12000, length: 0.085, width: 0.0007, fall: 0.8, tuft: 1, curl: 1, rough: 0.7, colors: fleece, cast: true, keep: (_x, y, z) => z < 0.02 && y < 0.14 && y > -0.2,
   }));
   if (who === 'death') {
     // The hood is one more fold of the shroud, open at the front.
@@ -460,16 +446,21 @@ const dress = (who: Who): Figure => {
     s.rotation.y = -0.25;
     s.name = 'prop';
     root.add(s);
+    under.pin(s, 1);
   }
   if (who === 'sack') {
     const s = star();
     s.position.set(0.27, 0, 0.31);
     s.name = 'prop';
     root.add(s);
+    under.pin(s, 1);
   }
   const balls: THREE.Object3D[] = [];
   head.traverse((e) => { if (e.name === 'eye') balls.push(e); });
-  return { who, root, head, jaw, eyes: m, balls, height: o.neck[1] };
+  const skull = new THREE.Group();
+  skull.add(...head.children);
+  head.add(skull);
+  return { who, root, head, jaw, eyes: m, balls, height: o.neck[1], skull, body: under, prop: root.getObjectByName('prop') ?? null };
 };
 
 /** Your own hand, round the candle's dish, and the sleeve behind it. */
@@ -493,24 +484,22 @@ export const grip = (): THREE.Group => named('grip', () => {
       const r = [0.0165, 0.0122, 0.0112][s]!;
       d = smin(d, rod(x, y, z, ...thumb[s]!, r, ...thumb[s + 1]!, [0.0122, 0.0112, 0.0094][s]!), s ? 0.005 : 0.02);
     }
-    // The nail.
-    const nx = x - 0.071, ny = y - 0.0445, nz = z - 0.003;
-    d = smax(d, -egg(nx, ny + nx * 0.12, nz, 0, 0, 0, 0.0085, 0.0018, 0.0062), 0.001);
+    // The leather bunches at the joints and at the wrist.
     const crease = Math.min(Math.abs(x - 0.079), Math.abs(x - 0.044), Math.abs(x - 0.093));
-    return d + 0.0007 * step(0.003, 0, crease) + 0.0003 * noise(x * 120, y * 120, z * 120);
+    return d - 0.0021 + 0.0012 * step(0.005, 0, crease) + 0.0011 * noise(x * 90, y * 90, z * 90) + 0.0012 * Math.sin((x - y) * 260) * step(0.118, 0.15, x);
   };
   made.add(mesh(sculpt(f, [0, -0.1, -0.05], [0.21, 0.06, 0.1], 0.0027, (x, y, z) => {
-    const c = blend([0.5, 0.3, 0.215], [0.44, 0.235, 0.165], 0.5 + 0.5 * noise(x * 35, y * 35, z * 35));
-    const nail = step(1.25, 0.9, Math.hypot((x - 0.071) / 0.0085, (z - 0.003) / 0.0062)) * step(0.036, 0.04, y);
-    return blend(c, [0.56, 0.38, 0.29], nail);
-  }, 0.012), solid({ grain: [700, 700, 700], bump: 0.00012, roughness: 0.55, contrast: 0.08 })));
+    const worn = step(0.1, 0.6, noise(x * 34, y * 34, z * 34 + 4));
+    const c = blend([0.26, 0.125, 0.062], [0.14, 0.068, 0.038], 0.5 + 0.5 * noise(x * 60, y * 60, z * 60));
+    return blend(c, [0.4, 0.22, 0.12], worn * 0.6);
+  }, 0.012), leather));
   made.add(mesh(sculpt((x, y, z) => {
     const u = Math.max(0, (x - 0.165) / 0.2);
     const d = rod(x, y, z, 0.172, -0.062, 0.06, 0.04, 0.36, -0.33, 0.28, 0.07);
     const fold = 0.0035 * Math.sin(u * 60 + 4 * noise(x * 20, y * 20, z * 20)) + 0.006 * noise(x * 30, y * 30, z * 30);
     const open = rod(x, y, z, 0.14, -0.022, 0.022, 0.029, 0.195, -0.094, 0.087, 0.022);
     return smax(d + fold, -open, 0.006);
-  }, [0.11, -0.36, 0], [0.42, 0, 0.32], 0.0056, () => [0.085, 0.075, 0.068], 0.02), solid({ grain: [160, 160, 160], bump: 0.004, roughness: 1, weave: 330, contrast: 0.6, double: true })));
+  }, [0.11, -0.36, 0], [0.42, 0, 0.32], 0.0056, () => [0.13, 0.1, 0.08], 0.02), wool));
   return made;
 });
 
@@ -554,8 +543,8 @@ export const cow = (horned: boolean): { root: THREE.Group; eyes: THREE.MeshStand
   root.add(skinned);
   const face = (x: number, y: number, z: number): boolean =>
     muzzle(x, y, z) > 0.012 && hornAt(x, y, z) > 0.008 && Math.hypot(Math.abs(x) - 0.106, y + 0.008, z - 0.088) > 0.04;
-  root.add(strands(skinned.geometry, { count: 15000, length: 0.021, width: 0.0011, fall: 0.9, colors: horned ? [[0.03, 0.02, 0.015], [0.11, 0.07, 0.045]] : [[0.09, 0.045, 0.025], [0.27, 0.15, 0.085]], keep: face }));
-  root.add(strands(skinned.geometry, { count: 9000, length: 0.075, width: 0.0014, fall: 0.8, colors: [[0.07, 0.04, 0.025], [0.24, 0.15, 0.09]], keep: (x, y, z) => Math.abs(x) < 0.07 && y > 0.075 && z > -0.1 && hornAt(x, y, z) > 0.01 }));
+  root.add(furred(skinned.geometry, { count: 42000, length: 0.018, width: 0.0006, fall: 0.3, lie: 1.5, tuft: 0.6, colors: horned ? [[0.03, 0.02, 0.015], [0.11, 0.07, 0.045]] : [[0.09, 0.045, 0.025], [0.27, 0.15, 0.085]], keep: face }));
+  root.add(furred(skinned.geometry, { count: 9000, length: 0.075, width: 0.0008, fall: 0.8, tuft: 0.9, colors: [[0.07, 0.04, 0.025], [0.24, 0.15, 0.09]], keep: (x, y, z) => Math.abs(x) < 0.07 && y > 0.075 && z > -0.1 && hornAt(x, y, z) > 0.01 }));
   const m = gaze('cow');
   eyes(root, m, 0.099, -0.007, 0.087, 0.0235);
   return { root, eyes: m };
@@ -576,6 +565,6 @@ export const trunk = (): THREE.Group => named('trunk', () => {
   const hide = mesh(sculpt(flesh, [-0.42, -1.22, -0.28], [0.42, 0.32, 1.12], 0.02, (x, y, z) =>
     blend([0.12, 0.062, 0.035], [0.055, 0.032, 0.022], step(-0.3, 0.6, noise(x * 5, y * 5, z * 5))), 0.08), solid({ grain: [120, 60, 120], bump: 0.0012, roughness: 0.65, contrast: 0.35 }));
   g.add(hide);
-  g.add(strands(hide.geometry, { count: 12000, length: 0.034, width: 0.0017, fall: 0.9, colors: [[0.05, 0.028, 0.018], [0.18, 0.1, 0.058]], keep: (_x, y) => y > -0.6 }));
+  g.add(furred(hide.geometry, { count: 24000, length: 0.034, width: 0.0011, fall: 0.5, lie: 1.3, colors: [[0.045, 0.031, 0.022], [0.16, 0.108, 0.07]], keep: (_x, y) => y > -0.6 }));
   return g;
 });

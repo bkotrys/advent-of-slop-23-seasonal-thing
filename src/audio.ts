@@ -135,6 +135,10 @@ export class Sound {
     }
   }
 
+  mute(quiet: boolean): void {
+    this.master.gain.setTargetAtTime(quiet ? 0 : 0.9, this.ctx.currentTime, 0.08);
+  }
+
   hear(camera: THREE.Camera): void {
     const p = camera.getWorldPosition(new THREE.Vector3());
     const f = camera.getWorldDirection(new THREE.Vector3());

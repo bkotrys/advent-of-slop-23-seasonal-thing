@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { limbs } from './body';
+import type { Body } from './body';
 
 // Sculpting by signed distance: a shape is a function that says how far a point is from its surface.
 // `sculpt` turns one into a mesh (surface nets), with the hollows darkened from the same function.
@@ -214,10 +216,39 @@ const carve = (
   return geometry;
 };
 
+/** Scanned surfaces the sculpted things wear, and what moves them. Filled when the pictures have loaded. */
+export const scans: Record<string, { d: THREE.Texture; n: THREE.Texture }> = {};
+export const air = { uLife: { value: 0 }, uGale: { value: 0 } };
+/** Cloth, hair and straw are never still: they breathe with the body and give to the wind. `loose` is in metres. */
+const alive = (loose: number, body: boolean): string => `
+  { ${body ? 'transformed = bodyAt;' : ''} float ph = modelMatrix[3].x * 3.1 + modelMatrix[3].z * 2.3, y = position.y;
+    float low = clamp(1. - y / 1.25, 0., 1.), chest = exp(-pow((y - 1.18) / .3, 2.));
+    transformed += normalize(objectNormal) * chest * ${body ? '.011 * uBreath' : '.006 * sin(uLife * 1.45 + ph)'};
+    float wave = sin(uLife * 1.1 + y * 2.6 + ph) + .5 * sin(uLife * 2.7 + y * 5. + position.x * 6. + ph * 2.);
+    float gale = uGale * (sin(uLife * 5.3 + y * 7. + position.x * 9.) + .6 * sin(uLife * 9.1 + position.z * 14.));
+    transformed.xz += vec2(wave + gale * 1.6, .6 * cos(uLife * .9 + y * 3. + ph) + gale) * low * ${loose.toFixed(4)};
+  }`;
+export const enliven = (shader: { uniforms: Record<string, THREE.IUniform>; vertexShader: string }, loose: number, body?: Body, depth = false): void => {
+  Object.assign(shader.uniforms, air, body?.uniforms);
+  const go = 'vec3 bodyAt = position; mat3 bodyTurn = limbs(bodyAt);';
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', `#include <common>\nuniform float uLife, uGale, uBreath;${body ? limbs : ''}`)
+    .replace('#include <beginnormal_vertex>', body && !depth ? `#include <beginnormal_vertex>\n${go} objectNormal = bodyTurn * objectNormal;` : '#include <beginnormal_vertex>')
+    .replace('#include <begin_vertex>', `#include <begin_vertex>\n${body && depth ? `${go} vec3 objectNormal = bodyTurn * normal;` : depth ? 'vec3 objectNormal = normal;' : ''}${alive(loose, Boolean(body))}`);
+};
+
+/** What a bent body throws its shadow with. */
+export const shade = (loose: number, body: Body): THREE.Material => {
+  const d = new THREE.MeshDepthMaterial({ side: THREE.DoubleSide });
+  d.onBeforeCompile = (shader) => enliven(shader, loose, body, true);
+  d.customProgramCacheKey = () => `shade${loose}`;
+  return d;
+};
+
 const grain = /* glsl */ `
   varying vec3 vAt;
   uniform vec3 uGrain;
-  uniform float uWeave;
+  uniform float uWeave, uCrack;
   float gh(vec3 p){ p = fract(p * .3183099 + .1); p *= 17.; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
   float gn(vec3 x){ vec3 i = floor(x), f = fract(x); f = f*f*(3.-2.*f);
     return mix(mix(mix(gh(i), gh(i+vec3(1,0,0)), f.x), mix(gh(i+vec3(0,1,0)), gh(i+vec3(1,1,0)), f.x), f.y),
@@ -234,12 +265,22 @@ const grain = /* glsl */ `
       vec2 fine = fwidth(w);
       n = mix(n, n * .35 + yarn * .65, clamp(1.3 - max(fine.x, fine.y) * 1.6, 0., 1.));
     }
+    if (uCrack > 0.) {
+      float a = abs(gn(p * 31. + 2.2 * gn(p * 16.)) - .5), b = abs(gn(p * 84. + 1.6 * gn(p * 47. + 3.)) - .5);
+      float lines = (1. - smoothstep(0., .028, a)) * .85 + (1. - smoothstep(0., .05, b)) * .4;
+      float pits = smoothstep(.66, .82, gn(p * 260.)) * .6 + smoothstep(.62, .8, gn(p * 95. + 9.)) * .35;
+      n = max(0., n - uCrack * min(.75, lines + pits) * .62);
+    }
     return n;
   }`;
 
 /** Carved wood, bone or cloth: vertex colours broken up by a grain that is part of the solid. */
 export const solid = (o: {
   grain: [number, number, number]; bump: number; roughness: number; weave?: number; contrast?: number; double?: boolean;
+  /** A scan, how many metres one repeat of it covers, and how deep its threads are. */
+  scan?: { name: string; size: number; deep: number }; loose?: number; crack?: number;
+  /** What bends it, and for a hand what bends its fingers. */
+  body?: Body; fingers?: Record<string, THREE.IUniform>;
 }): THREE.MeshStandardMaterial => {
   const material = new THREE.MeshStandardMaterial({
     vertexColors: true, roughness: o.roughness, metalness: 0, side: o.double ? THREE.DoubleSide : THREE.FrontSide,
@@ -247,9 +288,11 @@ export const solid = (o: {
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uGrain = { value: new THREE.Vector3(...o.grain) };
     shader.uniforms.uWeave = { value: o.weave ?? 0 };
+    shader.uniforms.uCrack = { value: o.crack ?? 0 };
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vAt;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvAt = position;');
+      .replace('#include <common>', '#include <common>\nvarying vec3 vAt, vUp;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvAt = position;')
+      .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nvUp = objectNormal;');
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${grain}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
@@ -261,9 +304,38 @@ export const solid = (o: {
         { vec3 sx = dFdx(-vViewPosition), sy = dFdy(-vViewPosition);
           vec3 r1 = cross(sy, normal), r2 = cross(normal, sx);
           float det = dot(sx, r1);
-          vec2 dh = vec2(surf(vAt + dFdx(vAt)) - gs, surf(vAt + dFdy(vAt)) - gs) * ${o.bump.toFixed(5)};
+          vec2 dh = vec2(dFdx(gs), dFdy(gs)) * ${o.bump.toFixed(5)};
           normal = normalize(abs(det) * normal - sign(det) * (dh.x * r1 + dh.y * r2)); }`);
+    const cover = o.scan && scans[o.scan.name];
+    if (o.scan && cover) {
+      Object.assign(shader.uniforms, { tScan: { value: cover.d }, tThread: { value: cover.n } });
+      const k = (1 / o.scan.size).toFixed(3);
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform sampler2D tScan, tThread; varying vec3 vUp;')
+        .replace('float gs = surf(vAt);', `float gs = surf(vAt);
+          vec3 tw = pow(abs(normalize(vUp)), vec3(6.)); tw /= tw.x + tw.y + tw.z;
+          vec3 ta = (vAt + .012 * vec3(gn(vAt * 9.), gn(vAt * 9. + 5.), gn(vAt * 9. + 11.))) * ${k};
+          float thread = dot(tw, vec3(dot(texture2D(tScan, ta.zy).rgb, vec3(.333)), dot(texture2D(tScan, ta.xz).rgb, vec3(.333)), dot(texture2D(tScan, ta.xy).rgb, vec3(.333))));
+          diffuseColor.rgb *= clamp(pow(thread / .42, 2.4), .25, 2.2);`)
+        .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+          { vec3 nx = texture2D(tThread, ta.zy).xyz * 2. - 1., ny = texture2D(tThread, ta.xz).xyz * 2. - 1., nz = texture2D(tThread, ta.xy).xyz * 2. - 1.;
+            vec3 bend = tw.x * vec3(0., nx.y, nx.x) + tw.y * vec3(ny.x, 0., ny.y) + tw.z * vec3(nz.x, nz.y, 0.);
+            normal = normalize(normal + (viewMatrix * vec4(bend, 0.)).xyz * ${o.scan.deep.toFixed(3)}); }`);
+    }
+    if (o.loose) enliven(shader, o.loose, o.body);
+    if (o.fingers) {
+      Object.assign(shader.uniforms, air, o.fingers);
+      // Each finger closes a little on its own.
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nuniform float uLife; uniform vec2 uCurl;')
+        .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+          float fk = smoothstep(-.06, -.2, position.y), fa = -fk * (uCurl.x + uCurl.y * max(0., sin(uLife * 8.5 + floor((position.x + .06) / .026) * 1.1)));
+          mat3 fm = mat3(1., 0., 0., 0., cos(fa), sin(fa), 0., -sin(fa), cos(fa));
+          objectNormal = fm * objectNormal;`)
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed = vec3(0., -.08, 0.) + fm * (position - vec3(0., -.08, 0.));');
+    }
   };
-  material.customProgramCacheKey = () => `solid${JSON.stringify(o)}`;
+  const key = `solid${JSON.stringify({ ...o, body: Boolean(o.body), fingers: Boolean(o.fingers) })}`;
+  material.customProgramCacheKey = () => key;
   return material;
 };

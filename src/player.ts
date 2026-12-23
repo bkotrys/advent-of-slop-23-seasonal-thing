@@ -18,8 +18,17 @@ export class Player {
   readonly pullTo = new THREE.Vector3();
   lean = 0;
   still = false;
+  /** While you may walk where you like: says where a step may end. */
+  free: ((x: number, z: number) => [number, number]) | null = null;
+  /** You are walking by your own will. */
+  walking = false;
+  /** The last touch turned the view, so it was not a tap. */
+  dragged = false;
+  private readonly go = new THREE.Vector2();
   onStep: () => void = () => {};
   private mouse = new THREE.Vector2();
+  /** Where a finger last was. */
+  private tap = new THREE.Vector2(0, 0);
   private pointing = false;
   private drift = 0;
   private tilt = 0;
@@ -35,12 +44,14 @@ export class Player {
   private deviceZero: number | null = null;
 
   constructor(readonly camera: THREE.PerspectiveCamera, surface: HTMLElement) {
-    let touch: { id: number; x: number; y: number } | null = null;
+    let touch: { id: number; x: number; y: number; fromX: number; fromY: number } | null = null;
     window.addEventListener('pointermove', (e) => {
       if (e.pointerType === 'mouse') {
         this.pointing = true;
         this.mouse.set((e.clientX / innerWidth) * 2 - 1, (e.clientY / innerHeight) * 2 - 1);
       } else if (touch?.id === e.pointerId) {
+        if (Math.hypot(e.clientX - touch.fromX, e.clientY - touch.fromY) > 9) this.dragged = true;
+        this.tap.set((e.clientX / innerWidth) * 2 - 1, (e.clientY / innerHeight) * 2 - 1);
         this.drift += ((e.clientX - touch.x) / innerWidth) * 1.9;
         this.tilt = clamp(this.tilt + ((e.clientY - touch.y) / innerHeight) * 1.5, -0.8, 0.7);
         touch.x = e.clientX;
@@ -48,12 +59,15 @@ export class Player {
       }
     });
     surface.addEventListener('pointerdown', (e) => {
-      if (e.pointerType !== 'mouse') touch = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      this.dragged = false;
+      this.tap.set((e.clientX / innerWidth) * 2 - 1, (e.clientY / innerHeight) * 2 - 1);
+      if (e.pointerType !== 'mouse') touch = { id: e.pointerId, x: e.clientX, y: e.clientY, fromX: e.clientX, fromY: e.clientY };
     });
     for (const end of ['pointerup', 'pointercancel'] as const) window.addEventListener(end, () => (touch = null));
     document.documentElement.addEventListener('pointerleave', () => this.mouse.multiplyScalar(0.4));
-    window.addEventListener('keydown', (e) => this.keys.add(e.key));
-    window.addEventListener('keyup', (e) => this.keys.delete(e.key));
+    // By place on the keyboard, so it is the same on every layout.
+    window.addEventListener('keydown', (e) => { if (!e.metaKey && !e.ctrlKey && !e.altKey) this.keys.add(e.code); });
+    window.addEventListener('keyup', (e) => this.keys.delete(e.code));
     window.addEventListener('blur', () => this.keys.clear());
     const q = new THREE.Quaternion(), e = new THREE.Euler(), back = new THREE.Quaternion(-Math.SQRT1_2, 0, 0, Math.SQRT1_2), z = new THREE.Vector3(0, 0, 1);
     window.addEventListener('deviceorientation', (o) => {
@@ -69,9 +83,13 @@ export class Player {
 
   /** The direction being looked at: under the pointer, or the middle of the view. */
   aim(): THREE.Vector3 {
-    const v = this.pointing ? new THREE.Vector3(this.mouse.x, -this.mouse.y, 0.5) : new THREE.Vector3(0, 0, 0.5);
+    const m = this.pointing ? this.mouse : this.tap;
+    const v = new THREE.Vector3(m.x, -m.y, 0.5);
     return v.unproject(this.camera).sub(this.camera.position).normalize();
   }
+
+  /** The same on the screen, from -1 to 1. */
+  spot(): THREE.Vector2 { return this.pointing ? this.mouse : this.tap; }
 
   /** How far off the middle of the view a place is, in radians. */
   off(p: THREE.Vector3): number {
@@ -118,10 +136,30 @@ export class Player {
         }
       }
     }
-    const right = Number(this.keys.has('ArrowRight') || this.keys.has('d')) - Number(this.keys.has('ArrowLeft') || this.keys.has('a'));
-    const up = Number(this.keys.has('ArrowUp') || this.keys.has('w')) - Number(this.keys.has('ArrowDown') || this.keys.has('s'));
-    this.drift -= right * dt * 1.6;
-    this.tilt = clamp(this.tilt + up * dt, -0.8, 0.7);
+    const key = (...k: string[]): number => Number(k.some((c) => this.keys.has(c)));
+    const side = key('KeyD') - key('KeyA'), ahead = key('KeyW', 'ArrowUp') - key('KeyS', 'ArrowDown');
+    this.drift -= (key('ArrowRight', 'KeyE') - key('ArrowLeft', 'KeyQ')) * dt * 1.7;
+    this.walking = false;
+    if (this.free) {
+      if (side || ahead) { this.route = []; this.arrive = null; }
+      const l = Math.hypot(side, ahead) || 1, s = Math.sin(this.yaw), c = Math.cos(this.yaw);
+      const wx = ((c * side - s * ahead) / l) * 1.25, wz = ((-s * side - c * ahead) / l) * 1.25;
+      const k = 1 - Math.exp(-dt * 6);
+      this.go.x += (wx - this.go.x) * k;
+      this.go.y += (wz - this.go.y) * k;
+      const v = this.go.length();
+      if (v > 0.03) {
+        const [x, z] = this.free(this.at.x + this.go.x * dt, this.at.z + this.go.y * dt);
+        const d = Math.hypot(x - this.at.x, z - this.at.z);
+        this.at.x = x;
+        this.at.z = z;
+        this.gone += d;
+        this.pace = Math.max(this.pace, d / Math.max(dt, 1e-3));
+        this.walking = Boolean(side || ahead);
+        if (this.gone > this.stepAt) { this.stepAt = this.gone + 0.62; this.onStep(); }
+      }
+      if (this.route.length) this.walking = true;
+    } else this.go.set(0, 0);
     let yaw = this.heading + this.drift, pitch = -0.08 + this.tilt;
     if (this.pointing) {
       const edge = Math.max(0, Math.abs(this.mouse.x) - 0.7) / 0.3;
@@ -144,14 +182,14 @@ export class Player {
     const breath = Math.sin(this.time * 1.5) * 0.006;
     const c = this.camera;
     c.rotation.set(
-      this.pitch + breath * 0.5 + Math.sin(this.time * 0.37) * 0.004,
+      this.pitch + breath * 0.5 + Math.sin(this.time * 0.37) * 0.004 + Math.max(0, Math.sin(swing)) ** 3 * 0.009 * walking,
       this.yaw + Math.sin(this.time * 0.29) * 0.006,
-      Math.sin(swing / 2) * 0.007 * walking + Math.sin(this.time * 0.41) * 0.003, 'YXZ',
+      Math.sin(swing / 2) * 0.012 * walking + Math.sin(this.time * 0.41) * 0.003, 'YXZ',
     );
     const f = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)).multiplyScalar(this.lean);
     c.position.set(
       this.at.x + f.x + Math.cos(this.yaw) * Math.sin(swing / 2) * 0.016 * walking,
-      this.at.y + breath - Math.abs(Math.sin(swing / 2)) * 0.03 * walking,
+      this.at.y + breath - (1 - Math.abs(Math.sin(swing / 2)) ** 0.7) * 0.042 * walking,
       this.at.z + f.z - Math.sin(this.yaw) * Math.sin(swing / 2) * 0.016 * walking,
     );
     c.updateMatrixWorld();

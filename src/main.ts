@@ -1,11 +1,15 @@
 import * as THREE from 'three';
+import './light';
 import { Sound } from './audio';
 import { figure } from './figures';
 import type { Figure, Who } from './figures';
-import { recall } from './sdf';
+import { air, recall } from './sdf';
 import { Mirror } from './mirror';
 import { Player } from './player';
 import { Lens } from './post';
+import type { Glow } from './smoke';
+import { standing } from './body';
+import { Hud } from './hud';
 import { BARN, CLOCK, DOOR, HATCH, MIRROR, SEATS, WINDOW, World, wax } from './world';
 import './style.css';
 
@@ -15,7 +19,7 @@ if (app === null) throw new Error('Missing #app in index.html');
 const strong = !matchMedia('(pointer: coarse)').matches;
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.shadowMap.type = THREE.BasicShadowMap;
 renderer.toneMapping = THREE.NoToneMapping;
 renderer.info.autoReset = false;
 let ratio = Math.min(devicePixelRatio, strong ? 1.5 : 1.25);
@@ -56,8 +60,8 @@ const pick = <T>(a: readonly T[]): T => a[Math.floor(Math.random() * a.length)]!
 
 // ---- The light in the room
 
-const light = { hand: 1, table: [1, 1] as [number, number], draught: 0, dim: 1, moon: 0.55, star: 0, stove: 1, up: false };
-const view = { fade: 1, fear: 0, breath: 0, shock: 0, exposure: 2.5 };
+const light = { hand: 1, table: [1, 1] as [number, number], draught: 0, dim: 1, moon: 1.5, star: 0, stove: 1, up: false };
+const view = { fade: 0, fear: 0, breath: 0, shock: 0, exposure: 2.5 };
 let place: 'house' | 'barn' = 'house';
 const environments = {} as Record<'house' | 'barn', THREE.Texture>;
 
@@ -65,6 +69,14 @@ const flicker = (t: number, k: number): number =>
   1 + 0.055 * Math.sin(t * 11.3 + k) + 0.04 * Math.sin(t * 23.7 + k * 3) + 0.05 * Math.sin(t * 5.1 + k * 7) * Math.sin(t * 2.3);
 
 let paper: THREE.MeshStandardMaterial | null = null;
+const drag = new THREE.Vector3();
+/** What lights the smoke: your candle, the two on the table, the star, the stove. And the moon. */
+const glows: Glow[] = Array.from({ length: 5 }, () => ({ at: new THREE.Vector3(), color: new THREE.Vector3() }));
+const moonbeam = new THREE.Vector3();
+const glow = (i: number, at: THREE.Vector3, l: THREE.PointLight, power: number): void => {
+  glows[i]!.at.copy(at);
+  glows[i]!.color.set(l.color.r, l.color.g, l.color.b).multiplyScalar(power);
+};
 const lights = (dt: number): void => {
   const gust = light.draught * (0.75 + 0.25 * Math.sin(time * 9));
   const hand = light.hand * light.dim * flicker(time, 0) * (1 - light.draught * 0.45 * (0.5 + 0.5 * Math.sin(time * 13 + Math.sin(time * 31))));
@@ -75,10 +87,15 @@ const lights = (dt: number): void => {
   off.x += aim.x * 0.06;
   off.y += aim.y * 0.05;
   const p = off.applyQuaternion(camera.quaternion).add(camera.position);
-  world.held.position.lerp(p, 1 - Math.exp(-dt * 16));
+  // It hangs back a little when you turn, tips, and its flame lies down behind it.
+  const before = world.held.position.clone();
+  world.held.position.lerp(p, 1 - Math.exp(-dt * 11));
   if (world.held.position.distanceTo(p) > 0.3) world.held.position.copy(p);
-  world.held.rotation.set(0, player.yaw, Math.sin(time * 1.1) * 0.012);
-  world.heldFlame.update(dt, light.hand > 0.02 ? Math.min(1, 0.25 + hand * 0.75) : 0, gust);
+  const went = world.held.position.clone().sub(before).divideScalar(Math.max(dt, 0.004)).applyAxisAngle(new THREE.Vector3(0, 1, 0), -player.yaw);
+  if (went.length() < 4) drag.lerp(went, 1 - Math.exp(-dt * 7));
+  const shiver = 0.004 * Math.sin(time * 31) * (0.3 + view.fear * 2);
+  world.held.rotation.set(drag.z * 0.09 + shiver, player.yaw, Math.sin(time * 1.1) * 0.02 - drag.x * 0.13 + shiver);
+  world.heldFlame.update(dt, light.hand > 0.02 ? Math.min(1, 0.25 + hand * 0.75) : 0, gust - THREE.MathUtils.clamp(drag.x * 0.9, -0.9, 0.9));
   if (!light.up) {
     world.candle.position.copy(world.held.position).add(new THREE.Vector3(Math.sin(time * 9) * 0.0022, 0.155, Math.cos(time * 7.3) * 0.0022));
     world.candle.intensity = 1.5 * hand;
@@ -99,9 +116,16 @@ const lights = (dt: number): void => {
   world.stoveLight.intensity = lamp ? 0.24 * light.stove * flicker(time * 0.5, 2) : 0;
   world.starLight.intensity = light.star * 3.2 * flicker(time, 6) * light.dim;
   world.moon.intensity = light.moon;
+  const flame = new THREE.Vector3();
+  glow(0, world.candle.position, world.candle, world.candle.intensity);
+  if (lamp) [a, b].forEach((k, i) => glow(1 + i, world.tableFlames[i]!.mesh.getWorldPosition(flame), world.tableLight, 0.72 * k * light.dim));
+  else { glow(1, world.tableLight.position, world.tableLight, world.tableLight.intensity); glow(2, flame, world.tableLight, 0); }
+  glow(3, world.starLight.position, world.starLight, world.starLight.intensity);
+  glow(4, world.stoveLight.position, world.stoveLight, world.stoveLight.intensity);
+  moonbeam.set(world.moon.color.r, world.moon.color.g, world.moon.color.b).multiplyScalar(lamp ? light.moon * 13 : 0);
   wax.emissiveIntensity = 0.35 * light.dim * Math.min(1, Math.max(light.hand, light.table[0]!, light.table[1]!));
   if (paper) paper.emissiveIntensity = 1.5 * light.star * light.dim;
-  scene.environmentIntensity = (lamp ? 0.55 : 0.4) * (0.12 + 0.88 * Math.min(1, light.dim * (light.hand * 0.4 + a * 0.35 + b * 0.25)));
+  scene.environmentIntensity = (lamp ? 0.2 : 0.2) * (0.12 + 0.88 * Math.min(1, light.dim * (light.hand * 0.4 + a * 0.35 + b * 0.25)));
   for (const f of [world.snow, world.dust]) {
     f.material.uniforms.uTime!.value += dt;
     f.material.uniforms.uCandle!.value.copy(world.candle.position);
@@ -131,15 +155,26 @@ const put = (f: Figure, x: number, z: number, yaw: number, y = 0): void => {
   f.root.rotation.set(0, yaw, 0);
   f.head.rotation.set(0, 0, 0);
   f.jaw?.rotation.set(0, 0, 0);
-  f.root.traverse((o) => { if (o.name === 'prop') o.visible = true; });
+  if (f.prop) f.prop.visible = true;
+  f.body.act = standing();
+  f.body.onStep = () => {};
+  f.body.snap();
 };
 const hide = (f: Figure): void => { f.root.visible = false; };
 const seatOf: Record<Who, number> = { goat: 0, child: 1, bear: 2, death: 3, sack: 4 };
 const sit = (f: Figure): void => {
   const [x, z, yaw] = SEATS[seatOf[f.who]]!;
   put(f, x, z, yaw, f.who === 'child' ? 0.06 : -0.43);
-  f.root.traverse((o) => { if (o.name === 'prop') o.visible = false; });
+  if (f.prop) f.prop.visible = false;
   f.head.rotation.x = 0.55;
+  // Both hands on the table, and its fingers cannot wait.
+  const arm: [number, number, number] = f.who === 'child' ? [0.7, 0.12, 0.8] : [0.5, 0.12, 1.25];
+  f.body.act = { lean: 0.1, lift: [[...arm], [...arm]], palm: 1, lively: 0.85, free: 0.3, drum: 0.75 };
+  f.body.snap();
+};
+const reach = (f: Figure, lift: number, out: number, bend: number, which: readonly (0 | 1)[] = [0, 1]): void => {
+  for (const i of which) f.body.act.lift[i] = [lift, out, bend];
+  f.body.act.palm = 1;
 };
 const headAt = (f: Figure): THREE.Vector3 => f.head.getWorldPosition(new THREE.Vector3());
 
@@ -155,6 +190,11 @@ const lunge = async (f: Figure): Promise<void> => {
   const snout = f.who === 'goat' || f.who === 'bear';
   const [near, rise, nod] = f.who === 'goat' ? [0.72, 0.03, -0.2] : f.who === 'bear' ? [0.52, -0.02, -0.02] : [0.36, -0.035, 0.03];
   light.up = true;
+  if (f.prop) f.prop.visible = false;
+  f.body.act = { lean: 0.12, lift: [], palm: 0.9, lively: 0.5, free: 0.6, drum: 1 };
+  const claws: [number, number, number] = f.who === 'death' ? [0.85, 1.15, 1] : [1.15, 0.85, 1.15];
+  f.body.act.lift = [[...claws], [...claws]];
+  f.body.snap();
   light.dim = 0.3;
   world.held.visible = false;
   const neck = f.head.parent!.position;
@@ -173,8 +213,8 @@ const lunge = async (f: Figure): Promise<void> => {
     f.head.rotation.set(nod + Math.sin(u * 60) * 0.03, 0, Math.sin(u * 47) * 0.12);
     if (f.jaw) f.jaw.rotation.x = (snout ? 0.42 : 0.3) + 0.25 * Math.abs(Math.sin(u * 26));
     const side = new THREE.Vector3(-fwd.z, 0, fwd.x);
-    world.candle.position.copy(camera.position).addScaledVector(fwd, 0.14).addScaledVector(side, 0.36).add(new THREE.Vector3(0, -0.2, 0));
-    world.candle.intensity = (snout ? 1.1 : 0.5) * (0.8 + 0.2 * Math.sin(u * 90));
+    world.candle.position.copy(camera.position).addScaledVector(fwd, 0.1).addScaledVector(side, 0.13).add(new THREE.Vector3(0, -0.24, 0));
+    world.candle.intensity = (snout ? 1.25 : 0.5) * (0.8 + 0.2 * Math.sin(u * 90));
     view.shock = 1 - u * 0.4;
   });
   view.fade = 1;
@@ -198,6 +238,33 @@ const release = (seconds = 1): Promise<void> => {
   return over(seconds, (u) => (player.pull = from * (1 - u)));
 };
 
+/** The way round the table from where you are, one side or the other, whichever is shorter. */
+const ring: [number, number][] = [[0.1, 2.0], [-1.45, 1.7], [-2.05, 0.7], [-2.05, -1.0], [-1.3, -1.95], [0.2, -2.1], [1.55, -1.95], [2.05, -1.0], [2.05, 0.6], [1.4, 1.75]];
+const around = (x: number, z: number): [number, number][] => {
+  const near = (px: number, pz: number): number => ring.reduce((b, [rx, rz], i) => Math.hypot(rx - px, rz - pz) < Math.hypot(ring[b]![0] - px, ring[b]![1] - pz) ? i : b, 0);
+  const a = near(player.at.x, player.at.z), b = near(x, z), n = ring.length;
+  if (a === b) return [];
+  const fwd = (b - a + n) % n, way = fwd <= n - fwd ? 1 : -1;
+  const out: [number, number][] = [];
+  for (let i = a; ; i = (i + way + n) % n) { out.push(ring[i]!); if (i === b) break; }
+  if (out.length > 1) out.shift();
+  out.pop();
+  return out;
+};
+const inTheRoom = (x: number, z: number): [number, number] => {
+  x = THREE.MathUtils.clamp(x, -2.2, 2.2);
+  z = THREE.MathUtils.clamp(z, -2.6, 2.3);
+  if (z > 1.75 && x < -0.45) z = 1.75;
+  if (x > 1.95 && z > 1.1) x = 1.95;
+  // The table and its chairs.
+  const w = Math.abs(z + 0.13) < 0.75 ? 1.98 : 1.45, l = x - w, r = x + w, n = z + 1.62, s = z - 1.5;
+  if (l < 0 && r > 0 && n > 0 && s < 0) {
+    const m = Math.min(-l, r, n, -s);
+    if (m === -l) x = w; else if (m === r) x = -w; else if (m === n) z = -1.62; else z = 1.5;
+  }
+  return [x, z];
+};
+
 // ---- The paths
 
 type Path = 'door' | 'mirror' | 'barn';
@@ -207,7 +274,7 @@ const guestAfter: Record<Path, Who> = { door: 'goat', mirror: 'death', barn: 'be
 const throughTheDoor = async (): Promise<void> => {
   world.outside.visible = true;
   sound.tension(0.3);
-  await player.walk([[-1.3, 1.75], [-2.12, 0.55], [-2.1, -0.95], [-1.28, -1.95]]);
+  await player.walk([...around(-1.28, -1.95), [-1.28, -1.95]]);
   player.heading = 0;
   await pull(DOOR, 0.55, 1);
   sound.play('breath', DOOR.clone().add(new THREE.Vector3(0, 0.1, -0.4)), 1.2, 0.72);
@@ -222,14 +289,32 @@ const throughTheDoor = async (): Promise<void> => {
       const k = Math.min(1, d / 5);
       put(f, DOOR.x + x * (0.62 + 0.38 * k), DOOR.z - d - (i % 2) * 0.35 - Math.abs(x) * 0.25, -x * 0.09, -0.1);
       f.head.rotation.set(0.05, (Math.random() - 0.5) * 0.1, [0.16, -0.1, 0.12, -0.2, 0.24][i]! * (1.3 - k));
+      f.body.act.lively = 1.25;
+      f.body.onStep = () => sound.play(pick(['snow0', 'snow1', 'snow2']), f.root.position, 0.9, 0.75 + i * 0.06);
+      // The nearer they are, the more their hands want something.
+      if (d < 4) reach(f, 0.55 + i * 0.07, 0.12, 0.7, f.prop ? [0] : [0, 1]);
     });
-    const s = cast.sack.root.position;
-    world.starLight.position.set(s.x + 0.27, 2.2, s.z + 0.55);
+  };
+  /** They come on through the snow, each at its own walk, as near as `to`. */
+  let coming = 0;
+  const come = (speed: number, to: number): void => {
+    const mine = ++coming;
+    every.push((dt) => {
+      if (mine !== coming) return true;
+      row.forEach(([who], i) => {
+        const f = cast[who], p = f.root.position, go = DOOR.z - to - Math.abs(row[i]![1]) * 0.3 - (i % 2) * 0.35 - p.z;
+        p.z += Math.max(0, Math.min(1, go * 2)) * speed * dt * (0.85 + 0.3 * Math.abs(Math.sin(time * 1.1 + i * 2)));
+      });
+      const s = cast.sack.root.position;
+      world.starLight.position.set(s.x + 0.27, 2.2, s.z + 0.55);
+      return false;
+    });
   };
   stand(8.2);
+  come(0.34, 6.2);
   light.star = 1;
   world.moon.shadow.needsUpdate = true;
-  light.moon = 0.95;
+  light.moon = 2.2;
   sound.play('creak0', DOOR, 0.9);
   sound.wind(0.85, 1, 1.5);
   await over(2.4, (u) => {
@@ -245,9 +330,10 @@ const throughTheDoor = async (): Promise<void> => {
   sound.tension(0.45, 4);
   await until(() => player.off(middle()) < 0.4, 6);
   await wait(2.6);
-  for (const [d, t] of [[5.9, 100], [3.7, 66], [2.05, 44]] as const) {
+  for (const [d, t, to] of [[5.9, 100, 4], [3.7, 66, 2.3], [2.05, 44, 1.15]] as const) {
     await gutter(0.5, () => {
       stand(d);
+      come(d > 3 ? 0.42 : 0.3, to);
       sound.musicBox(middle(), 2.2, t, 0.6);
       for (let i = 0; i < 5; i++) sound.play(`snow${i % 3}`, middle(), 1.3, 0.85, i * 0.09);
     });
@@ -258,15 +344,31 @@ const throughTheDoor = async (): Promise<void> => {
   // Only the goat is left, and it is on the threshold.
   sound.hush();
   await gutter(0.9, () => {
+    coming++;
     for (const who of ['bear', 'death', 'sack', 'child'] as const) hide(cast[who]);
     light.star = 0;
+    // You have stepped back without knowing it.
+    player.at.z = -1.95;
     put(cast.goat, DOOR.x + 0.04, DOOR.z - 0.33, 0, -0.02);
     cast.goat.head.rotation.z = 0.3;
     sound.wind(0.25, 0.4, 0.3);
     sound.tension(0.2, 0.3);
   });
   await pull(headAt(cast.goat), 0.8, 0.7);
-  await wait(1.3);
+  await wait(0.5);
+  // It bends down under the lintel and puts its head into the room.
+  sound.play('creak3', headAt(cast.goat), 1, 0.6);
+  // One hand takes hold of the frame, the other feels for you.
+  cast.goat.body.act.lean = 0.1;
+  reach(cast.goat, 1.35, 0.42, 0.35, [1]);
+  reach(cast.goat, 1.0, 0.05, 0.75, [0]);
+  void over(3.4, (u) => {
+    const k = smooth(u);
+    cast.goat.root.position.z = DOOR.z - 0.33 + 0.22 * k;
+    cast.goat.root.rotation.x = 0.1 * k;
+    cast.goat.head.rotation.set(-0.12 * k, 0.12 * Math.sin(u * 5), 0.3 - 0.62 * k);
+  });
+  await wait(1.6);
   for (const gap of [0.55, 0.35, 0.22, 0.2]) {
     sound.play('clack', headAt(cast.goat), 1.3, 0.9 + Math.random() * 0.15);
     await over(0.13, (u) => (cast.goat.jaw!.rotation.x = 0.42 * Math.sin(u * Math.PI)));
@@ -288,7 +390,7 @@ const throughTheDoor = async (): Promise<void> => {
     light.draught = 1 - u;
     view.breath = 1 - u;
   });
-  light.moon = 0.55;
+  light.moon = 1.5;
   await release(1);
   await wait(1.6);
   // It is behind you.
@@ -306,9 +408,17 @@ const throughTheDoor = async (): Promise<void> => {
   sound.tension(0.95, 2.2);
   await over(2.3, (u) => {
     g.head.rotation.x = 0.55 * (1 - u);
-    g.head.rotation.y = (back > 0 ? back : back) * smooth(u);
+    g.head.rotation.y = back * smooth(u);
   });
-  await wait(0.8);
+  await wait(0.5);
+  sound.play('creak2', headAt(g), 1.2, 0.55);
+  g.body.act.lively = 1.3;
+  reach(g, 1.25, 0.2, 0.4);
+  await over(1.5, (u) => {
+    g.root.position.y = -0.43 + 0.43 * smooth(u);
+    player.pullTo.copy(headAt(g));
+  });
+  await wait(0.25);
   light.dim = 0.01;
   sound.tension(0, 0.1);
   await wait(0.75);
@@ -322,7 +432,7 @@ const intoTheMirror = async (): Promise<void> => {
   let seen: boolean | null = null;
   // Asked for only now, on the way to the glass.
   void mirror.open().then((yes) => (seen = yes));
-  await player.walk([[1.35, 1.75], [2.0, 0.72], [2.16, -0.55], [1.74, MIRROR.z]]);
+  await player.walk([...around(1.74, MIRROR.z), [1.74, MIRROR.z]]);
   player.heading = -Math.PI / 2;
   await pull(MIRROR, 0.8, 1.2);
   sound.play('breath', null, 0.35, 1.05);
@@ -334,7 +444,9 @@ const intoTheMirror = async (): Promise<void> => {
   mirror.setGhost(ghost);
   ghost.root.visible = true;
   ghost.root.rotation.set(0, 0, 0);
-  ghost.root.traverse((o) => { if (o.name === 'prop') o.visible = true; });
+  if (ghost.prop) ghost.prop.visible = true;
+  ghost.body.act = { ...standing(), lively: 1.2 };
+  ghost.body.snap();
   sound.musicBox(MIRROR.clone().add(new THREE.Vector3(2, 0, 0)), 0.9, 62, 0.5);
   const stand = (x: number, z: number, drop: number, roll: number): void => {
     ghost.root.position.set(x, -1.85 + drop, z);
@@ -347,12 +459,14 @@ const intoTheMirror = async (): Promise<void> => {
     });
     sound.play(pick(['step0', 'step1', 'step2']), MIRROR, 0.8, 0.7);
     sound.tension(0.75 + z * 0.075, 1.5);
-    await wait(hold);
+    // In the glass it lays a hand on your shoulder.
+    if (z > -2) reach(ghost, 1.5, 0.05, 0.55, [0]);
+    await over(hold, (u) => { ghost.root.position.z = z + (z < -2 ? 0.75 : 0.12) * u; });
   }
   const ear = camera.position.clone().add(new THREE.Vector3(-0.35, 0, 0.12));
   sound.play('breath', ear, 1.1, 0.85);
   await wait(2.6);
-  sound.play('say:chodz', ear, 1.5, 0.9);
+  sound.play('say:come', ear, 1.5, 0.9);
   await wait(1.6);
   // Now the reflection stops. You do not.
   sound.hush();
@@ -382,7 +496,7 @@ const intoTheMirror = async (): Promise<void> => {
 
 const intoTheBarn = async (): Promise<void> => {
   sound.tension(0.3);
-  await player.walk([[-1.3, 1.75], [-2.08, 0.62], [-1.72, HATCH.z]]);
+  await player.walk([...around(-1.95, HATCH.z), [-1.95, HATCH.z]]);
   player.heading = Math.PI / 2;
   await pull(HATCH, 0.6, 0.8);
   sound.play('creak1', HATCH, 1, 0.9);
@@ -422,7 +536,7 @@ const intoTheBarn = async (): Promise<void> => {
     }
   })();
   await wait(2.6);
-  const words = ['say:chodz', 'say:siadaj', 'say:miejsce', 'say:czas'];
+  const words = ['say:come', 'say:sit', 'say:place', 'say:time'];
   const turnTo = (i: number, amount: number): void => {
     const h = world.heads[i]!;
     const v = camera.position.clone().sub(h.root.getWorldPosition(new THREE.Vector3()));
@@ -434,7 +548,8 @@ const intoTheBarn = async (): Promise<void> => {
     h.eyes.emissiveIntensity = amount > 0.9 ? 6 : 0;
   };
   for (const [n, hold] of [[1, 2.6], [3, 2.6], [6, 1.6]] as const) {
-    await gutter(0.35, () => { for (const i of [4, 1, 3, 0, 2, 5].slice(0, n)) turnTo(i, 1); });
+    if (n === 1) await over(2.8, (u) => turnTo(4, smooth(u)));
+    else await gutter(0.35, () => { for (const i of [4, 1, 3, 0, 2, 5].slice(0, n)) turnTo(i, 1); });
     sound.tension(0.3 + n * 0.09, 1.5);
     for (let k = 0; k < n + 1; k++) sound.play(words[k % 4]!, from([4, 1, 3, 0, 2, 5][k % 6]!), 1.7, 0.75 + Math.random() * 0.3, k * 0.45 + Math.random() * 0.3);
     await wait(hold);
@@ -452,19 +567,34 @@ const intoTheBarn = async (): Promise<void> => {
     });
     put(cast.bear, BARN.x + 0.1, player.at.z + 2.15, Math.PI);
     cast.bear.head.rotation.z = 0.22;
+    cast.bear.body.act.lively = 1.3;
+    reach(cast.bear, 0.2, 0.35, 0.5);
   });
   view.fear = 0.2;
   await wait(2.3);
   sound.play('snort', headAt(cast.bear), 1.5, 0.55);
   await until(() => player.off(headAt(cast.bear)) < 0.5, 5.5);
   if (player.off(headAt(cast.bear)) >= 0.5) {
-    sound.play('say:chodz', headAt(cast.bear), 2, 0.7);
+    sound.play('say:come', headAt(cast.bear), 2, 0.7);
     await pull(headAt(cast.bear), 0.97, 1.5);
   }
   player.pullTo.copy(headAt(cast.bear));
   await over(0.5, (u) => (player.pull = Math.max(player.pull, 0.8 * u)));
+  await wait(0.6);
+  for (const side of [1, -1]) {
+    reach(cast.bear, side > 0 ? 0.45 : 0.7, 0.75, 0.35);
+    const z = cast.bear.root.position.z;
+    sound.play(pick(['step0', 'step1', 'step2']), headAt(cast.bear), 2, 0.55);
+    await over(0.75, (u) => {
+      cast.bear.root.position.z = z - 0.36 * smooth(u);
+      cast.bear.root.rotation.z = side * 0.09 * Math.sin(u * Math.PI);
+      cast.bear.head.rotation.z = 0.22 * side * (1 - 2 * smooth(u));
+      player.pullTo.copy(headAt(cast.bear));
+    });
+    await wait(0.35);
+  }
   sound.play('rise', null, 0.9);
-  await wait(1.75);
+  await wait(0.9);
   await lunge(cast.bear);
 };
 
@@ -493,19 +623,24 @@ const supper = async (): Promise<void> => {
       f.head.rotation.x = 0.55 * (1 - smooth(u)) + 0.04;
       f.head.rotation.y = d * smooth(u);
     });
+    // Its fingers stop. It leans to you.
+    f.body.act.drum = 0;
+    f.body.act.lean = 0.2;
     sound.tension(0.35 + 0.1 * seatOf[who], 1);
     await wait(0.75);
   }
-  await wait(1.6);
+  // And all their hands come over the cloth.
+  for (const f of Object.values(cast)) { reach(f, 1.05, 0.1, 0.7); Object.assign(f.body.act, { lean: 0.32, drum: 0.5 }); }
+  await wait(2.2);
   sound.hush();
   await over(0.5, (u) => (light.table[0] = 1 - u));
-  sound.play('say:miejsce', new THREE.Vector3(-0.1, 1.2, 0.85), 1.8, 0.85);
+  sound.play('say:place', new THREE.Vector3(-0.1, 1.2, 0.85), 1.8, 0.85);
   await wait(2.4);
   await over(0.5, (u) => (light.table[1] = 1 - u));
   light.stove = 0.15;
   sound.tension(0, 0.4);
   await wait(1.2);
-  sound.play('say:siadaj', new THREE.Vector3(1.0, 1.2, 0.9), 1.8, 0.8);
+  sound.play('say:sit', new THREE.Vector3(1.0, 1.2, 0.9), 1.8, 0.8);
   await wait(2.6);
   sound.play('breath', camera.position.clone().add(new THREE.Vector3(-0.2, 0, 0.1)), 1, 0.9);
   await wait(3.1);
@@ -514,9 +649,67 @@ const supper = async (): Promise<void> => {
   for (const f of Object.values(cast)) hide(f);
   world.chairs[5]!.visible = true;
   light.stove = 1;
-  await wait(4);
-  sound.musicBox(new THREE.Vector3(0, 0.9, -0.2), 0.7, 58, 0.8);
-  await wait(9);
+  await wait(3.5);
+  await greeting();
+};
+
+/** The wall between the door and the window, and what is written there while you stand before it. */
+const greeting = async (): Promise<void> => {
+  // Far enough to read all of it, on a narrow screen too.
+  const far = Math.max(1.26, 0.7 / Math.tan(Math.atan(Math.tan((camera.fov * Math.PI) / 360) * camera.aspect)));
+  world.held.visible = true;
+  Object.assign(light, { hand: 1, table: [0, 0], stove: 0.1, dim: 1 });
+  Object.assign(view, { fear: 0, breath: 0, shock: 0 });
+  player.at.set(0.03, 1.55, -3.1 + far + 0.55);
+  player.face(0);
+  player.pullTo.set(0.03, 1.56, -3.1);
+  player.pull = 0.96;
+  sound.musicBox(new THREE.Vector3(0, 0.9, -0.2), 0.8, 46, 0.7);
+  void over(16, (u) => (player.at.z = -3.1 + far + 0.55 * (1 - smooth(u))));
+  await over(2.6, (u) => (view.fade = 1 - smooth(u)));
+  await wait(1.4);
+  let next = 0;
+  await over(8.5, (u) => {
+    world.words.write(u);
+    const s = world.words.strokes[next];
+    if (s && u >= s.from) { next++; sound.play(pick(['smear0', 'smear1']), s.at, 0.9, 0.8 + Math.random() * 0.45); }
+  });
+  world.words.write(1);
+  sound.hush();
+  await wait(1.6);
+  // It says it, close behind you.
+  const ear = camera.position.clone().add(new THREE.Vector3(-0.22, 0, 0.16));
+  sound.play('say:merry', ear, 2.2);
+  sound.tension(0.7, 3);
+  await wait(4.1);
+  // Your candle goes out. Another one is lit behind you, and something stands up in front of it.
+  sound.play('gust', ear, 1, 1.2);
+  await over(0.35, (u) => (light.hand = 1 - u));
+  world.held.visible = false;
+  light.up = true;
+  const g = cast.goat, flame = new THREE.Vector3(0.1, 2.05, 0.62);
+  put(g, 0, -3.1 + far + 0.62, Math.PI, -1.5);
+  world.candle.position.copy(flame);
+  world.candle.intensity = 0;
+  await wait(1.3);
+  void over(12, () => {
+    world.candle.position.set(flame.x + 0.012 * Math.sin(time * 9), flame.y + 0.008 * Math.sin(time * 7.3), flame.z);
+    world.candle.intensity = light.up ? 13 * flicker(time, 3) : 0;
+  });
+  g.body.act.lively = 1.2;
+  reach(g, 0, 0.25, 0.1);
+  await over(5.6, (u) => { g.root.position.y = -1.5 * (1 - smooth(u)); if (u > 0.6) reach(g, 0, 2.1, 0.1); });
+  sound.play('breath', ear, 1.3, 0.8);
+  await wait(2.4);
+  view.fade = 1;
+  light.up = false;
+  sound.tension(0, 0.1);
+  sound.play('boom', null, 1);
+  hide(g);
+  await wait(3.5);
+  sound.play('tine', new THREE.Vector3(0, 0.9, -0.2), 1, 0.5);
+  await wait(3);
+  world.words.dry();
   sound.hush();
 };
 
@@ -543,7 +736,8 @@ const reset = (): void => {
   world.door.rotation.y = 0;
   world.hatch.rotation.y = Math.PI / 2;
   world.held.visible = true;
-  Object.assign(light, { hand: 1, table: [1, 1], draught: 0, dim: 1, moon: 0.55, star: 0, stove: 1, up: false });
+  world.frost.opacity = 1;
+  Object.assign(light, { hand: 1, table: [1, 1], draught: 0, dim: 1, moon: 1.5, star: 0, stove: 1, up: false });
   Object.assign(view, { fear: 0, breath: 0, shock: 0 });
   player.pull = 0;
   player.at.set(0.1, 1.62, 2.25);
@@ -558,28 +752,50 @@ const spots: Record<Path, { at: THREE.Vector3; size: number }> = {
   door: { at: DOOR, size: 0.62 }, mirror: { at: MIRROR, size: 0.6 }, barn: { at: HATCH, size: 0.62 },
 };
 let press = false;
+const hud = new Hud(app);
 
-/** Looking at a thing long enough is choosing it. */
+/** You walk about, and go to the thing you click, walk up to, or look at for long enough. */
 const choose = async (): Promise<Path> => {
   let on: Path | null = null, held = 0, beat = 0;
   let chosen: Path | null = null;
+  press = false;
+  player.free = inTheRoom;
+  hud.tell();
+  const from = player.at.clone();
   await new Promise<void>((ok) => every.push((dt) => {
-    // The middle of the view or the hidden pointer: whichever is nearer to something.
-    const aims = [camera.getWorldDirection(new THREE.Vector3()), player.aim()];
-    let now: Path | null = null, best = 1;
+    // The middle of the view or the pointer: whichever is nearer to something.
+    const pointer = player.aim();
+    const aims = [camera.getWorldDirection(new THREE.Vector3()), pointer];
+    const missed = (a: THREE.Vector3, p: Path): number => {
+      const v = spots[p].at.clone().sub(camera.position);
+      return a.angleTo(v) / (Math.atan(spots[p].size / v.length()) * 1.2);
+    };
+    let now: Path | null = null, best = 1, under: Path | null = null;
     for (const p of ['door', 'mirror', 'barn'] as const) {
       if (done.has(p)) continue;
-      const v = spots[p].at.clone().sub(camera.position);
-      const miss = Math.min(...aims.map((a) => a.angleTo(v))) / (Math.atan(spots[p].size / v.length()) * 1.2);
+      const miss = Math.min(...aims.map((a) => missed(a, p)));
       if (miss < best) { best = miss; now = p; }
+      if (missed(pointer, p) < 1.15) under = p;
+      const flat = Math.hypot(spots[p].at.x - player.at.x, spots[p].at.z - player.at.z);
+      if (flat < 1.05 && player.walking && miss < 1.6) { now = p; held = 9; }
     }
     if (now !== on) { on = now; held = Math.min(held, 0.3); }
-    held = Math.max(0, held + (on ? dt : -dt * 1.5));
-    if (on && press) held = 9;
+    // While you walk, a look is only a look.
+    held = Math.max(0, held + (on && !player.walking ? dt : -dt * 1.5));
+    if (press) {
+      if (under) { on = under; held = 9; }
+      else if (pointer.y < -0.12) {
+        const t = -camera.position.y / pointer.y;
+        const [x, z] = inTheRoom(camera.position.x + pointer.x * t, camera.position.z + pointer.z * t);
+        void player.walk([...around(x, z), [x, z]]);
+      }
+    }
     press = false;
-    const u = Math.min(1, Math.max(0, (held - 0.5) / 2));
-    player.lean = 0.28 * smooth(u);
-    view.fear = 0.55 * u;
+    if (from.distanceTo(player.at) > 0.5) hud.learned();
+    const u = Math.min(1, Math.max(0, (held - 0.8) / 2.6));
+    hud.point(player.spot(), under || on ? 1 : 0, u);
+    player.lean = 0.2 * smooth(u);
+    view.fear = 0.45 * u;
     if (u > 0.1 && time > beat) {
       beat = time + 1 - u * 0.35;
       sound.play('heart', null, 0.35 + u * 0.7);
@@ -587,7 +803,10 @@ const choose = async (): Promise<Path> => {
     if (on && u >= 1) { chosen = on; ok(); return true; }
     return false;
   }));
-  void over(1.4, (u) => { player.lean = 0.28 * (1 - u); view.fear = 0.55 * (1 - u); });
+  player.free = null;
+  hud.point(null, 0, 0);
+  hud.learned();
+  void over(1.4, (u) => { player.lean = 0.2 * (1 - u); view.fear = 0.45 * (1 - u); });
   return chosen!;
 };
 
@@ -623,15 +842,23 @@ const haunt = async (turnNo: number): Promise<void> => {
       // Someone small, at the window, only while you look elsewhere.
       await until(() => !mine() || player.off(WINDOW) > 0.75, 12);
       if (!mine()) break;
-      put(cast.child, WINDOW.x + 0.05, WINDOW.z - 0.62, 0, 0.28);
-      cast.child.head.rotation.z = 0.2;
+      const c = cast.child, pane = world.frost;
+      put(c, WINDOW.x - 0.22, WINDOW.z - 0.44, 0, 0.1);
+      c.head.rotation.set(0, 0.1, 0.2);
+      reach(c, 0.5, 0.1, 2.2, [1]);
+      pane.opacity = 0.75;
       await until(() => !mine() || player.off(WINDOW) < 0.42, 14);
-      if (!mine()) break;
+      if (!mine()) { pane.opacity = 1; break; }
       sound.play('rise', WINDOW, 0.5, 1.2);
-      await wait(1.5);
-      if (!mine()) break;
+      // Its breath melts the frost, and it puts its head on one side to see you better.
+      await over(2.2, (u) => { if (mine()) { pane.opacity = 0.75 - 0.5 * smooth(u); c.head.rotation.z = 0.2 - 0.55 * smooth(u); } });
+      if (!mine()) { pane.opacity = 1; break; }
+      reach(c, 0.75, 0.1, 1.9, [1]);
+      await over(0.12, (u) => { if (mine()) c.root.position.z = WINDOW.z - 0.44 + 0.09 * u; });
       sound.play('knock', WINDOW, 0.9, 2.4);
-      await gutter(0.3, () => { if (mine()) hide(cast.child); });
+      await wait(0.4);
+      await gutter(0.3, () => { if (mine()) hide(c); });
+      void over(5, (u) => (pane.opacity = 0.25 + 0.75 * u));
     } else if (what === 3) {
       const side = pick([-1, 1]);
       world.rat.visible = true;
@@ -643,7 +870,7 @@ const haunt = async (turnNo: number): Promise<void> => {
       });
       world.rat.visible = false;
     } else if (what === 4 && !done.has('mirror')) {
-      sound.play('say:chodz', MIRROR, 1.3, 0.85);
+      sound.play('say:come', MIRROR, 1.3, 0.85);
       mirror.set({ fog: 0.7 });
     }
     // Those already at the table move when they are not watched.
@@ -655,6 +882,7 @@ const haunt = async (turnNo: number): Promise<void> => {
   }
 };
 
+let begun = false;
 const night = async (): Promise<never> => {
   for (;;) {
     done.clear();
@@ -666,10 +894,12 @@ const night = async (): Promise<never> => {
       mirror.set({ fog: 0.35, ghost: 0, front: 0 });
       void haunt(++calls);
       // By the clock and not by the frame, so a slow machine is not left in the dark.
-      const from = performance.now(), long = done.size ? 3000 : 4500;
+      // The very first time you are simply there; the still that stood in for the room gives way to it.
+      if (!begun) { begun = true; view.fade = 0; hud.tell(); renderer.domElement.classList.add('live'); }
+      const from = performance.now(), long = view.fade > 0 ? 3000 : 400, dark = view.fade;
       await until(() => {
         const u = Math.min(1, (performance.now() - from) / long);
-        view.fade = 1 - smooth(u);
+        view.fade = dark * (1 - smooth(u));
         return u === 1;
       });
       const path = await choose();
@@ -689,10 +919,12 @@ const night = async (): Promise<never> => {
 
 // ---- Waking up
 
+let woken = false;
 const wake = (): void => {
-  press = true;
-  if (sound.awake) return;
+  if (sound.awake || sound.ctx.state === 'running') return;
   void sound.ctx.resume().then(() => {
+    if (woken) return;
+    woken = true;
     sound.wind(0.42, 0.06, 2);
     sound.tension(0.15, 5);
     for (let i = 0; i < 3; i++) sound.play('knock', DOOR, 1.7, 0.95, 1.2 + i * 0.62);
@@ -700,8 +932,9 @@ const wake = (): void => {
   const motion = globalThis.DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> } | undefined;
   motion?.requestPermission?.().catch((reason: unknown) => console.info('No motion sensor:', reason));
 };
-renderer.domElement.addEventListener('click', wake);
-window.addEventListener('keydown', wake);
+renderer.domElement.addEventListener('click', () => { press = !player.dragged; });
+for (const what of ['pointerdown', 'pointerup', 'keydown', 'touchend'] as const) window.addEventListener(what, wake, { capture: true });
+hud.onMute = (quiet) => sound.mute(quiet);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) void sound.ctx.suspend();
   else if (navigator.userActivation?.hasBeenActive) void sound.ctx.resume();
@@ -718,11 +951,42 @@ const fit = (): void => {
   world.snow.material.uniforms.uScale!.value = world.dust.material.uniforms.uScale!.value = (innerHeight * ratio) / 900;
 };
 
-let slow = 0, frames = 0;
+let slow = 0, frames = 0, settled = false;
+let tried: { mean: number; ratio: number } | null = null;
 let blink = 0;
 const dart = new THREE.Vector3();
+/** What bodies do by themselves, under what the story asks of them. */
+const live = (f: Figure, dt: number): void => {
+  // To the carol they rock together, out of the dark.
+  const rock = light.star * 0.075 * Math.sin(time * 1.9 + f.height), b = f.body;
+  b.turn = f.head.rotation.y * 0.3;
+  b.move(dt, f.root.position, Boolean(f.prop?.visible), rock);
+  f.skull.rotation.set(b.nod.x, b.nod.y, b.nod.z);
+  if (f.jaw && (f.jaw.rotation.x === 0 || f.jaw.rotation.x === b.chewed)) f.jaw.rotation.x = b.chewed = b.jaw;
+};
+
+/** What the eye is on, and so what is sharp. */
+let sharp = 3;
+const focus = (dt: number): number => {
+  const p = camera.position, d = camera.getWorldDirection(new THREE.Vector3());
+  let z = 12;
+  const [lx, hx, lz, hz] = place === 'house' ? [-2.6, 2.6, -3.1, 3.1] : [BARN.x - 3.1, BARN.x + 3.1, -5, 5];
+  const wall = Math.min(d.x > 0 ? (hx - p.x) / d.x : (lx - p.x) / (d.x - 1e-6), d.z > 0 ? (hz - p.z) / d.z : (lz - p.z) / (d.z - 1e-6), d.y < -0.05 ? -p.y / d.y : 99);
+  if (wall > 0) z = Math.min(z, wall);
+  if (place === 'house' && world.door.rotation.y < -0.8 && p.z < -1.4 && d.z < -0.6) z = 7;
+  for (const f of Object.values(cast)) {
+    if (!f.root.visible || f.root.parent !== scene) continue;
+    const at = headAt(f), v = at.sub(p), l = v.length();
+    if (d.angleTo(v) < Math.atan(0.42 / l) + 0.05) z = Math.min(z, Math.max(0.3, l - 0.12));
+  }
+  sharp += (z - sharp) * (1 - Math.exp(-dt * (light.up ? 40 : 4.5)));
+  return sharp;
+};
+
 const frame = (dt: number): void => {
   time += dt;
+  air.uLife.value = time;
+  air.uGale.value = place === 'house' ? 0.25 * light.draught + light.star * 0.6 : 0.1;
   player.update(dt);
   for (let i = every.length - 1; i >= 0; i--) if (every[i]!(dt)) every.splice(i, 1);
   for (let i = waiting.length - 1; i >= 0; i--) {
@@ -731,22 +995,32 @@ const frame = (dt: number): void => {
   }
   lights(dt);
   sound.hear(camera);
+  hud.silent(sound.ctx.state !== 'running');
   // Eyes that follow you, with the small jumps of living ones.
   if (time > blink) {
     blink = time + 0.3 + Math.random() * 1.6;
     dart.set((Math.random() - 0.5) * 0.07, (Math.random() - 0.5) * 0.05, 0);
   }
+  for (const f of Object.values(cast)) if (f.root.visible) live(f, dt);
+  if (place === 'barn') world.heads.forEach((h, i) => {
+    const skull = h.root.children[0]!, t = time * (0.8 + i * 0.07) + i * 9;
+    // They chew, look round, and throw their heads.
+    const toss = Math.max(0, Math.sin(t * 0.47 + i) - 0.93) * 6;
+    skull.rotation.set(0.11 * Math.sin(t * 0.7) + 0.035 * Math.sin(t * 5.2) * Math.max(0, Math.sin(t * 0.31)) - toss * Math.abs(Math.sin(t * 6)), 0.17 * Math.sin(t * 0.43) + 0.06 * Math.sin(t * 1.1), 0.09 * Math.sin(t * 0.57) + 0.02 * Math.sin(t * 5.2 + 1) + toss * 0.4 * Math.sin(t * 7));
+    const breath = Math.sin(t * 1.9);
+    h.root.position.y = h.high + 0.012 * breath;
+    h.flank.scale.set(h.big * (1 + 0.03 * breath), h.big * (1 + 0.012 * breath), h.big);
+  });
   const to = camera.position.clone().add(dart);
   for (const f of Object.values(cast)) if (f.root.visible && f.root.parent === scene) for (const b of f.balls) b.lookAt(to);
   mirror.update(renderer, dt, time, light.dim * light.hand);
   mirror.glass.visible = place === 'house';
-  lens.render(dt, view);
+  const flame = light.hand > 0.02 && world.held.visible ? world.heldFlame.mesh.getWorldPosition(new THREE.Vector3()) : null;
+  lens.render(dt, { ...view, focus: focus(dt), flame, smoke: place === 'house' ? 0.0021 : 0.0017, moon: moonbeam });
 };
 
 const start = async (): Promise<void> => {
-  const ember = document.querySelector<HTMLElement>('.ember');
-  let got = 0;
-  const tick = (): void => ember?.style.setProperty('--glow', String(Math.min(1, ++got / 22)));
+  const tick = (): void => {};
   await recall('./a/shapes.bin').then(tick);
   if (import.meta.env.DEV) console.log('ready: shapes', Math.round(performance.now()));
   await Promise.all([world.build(tick), sound.learn().then(tick)]);
@@ -781,7 +1055,7 @@ const start = async (): Promise<void> => {
   }
   world.dust.visible = true;
   if (import.meta.env.DEV) console.log('ready: light', Math.round(performance.now()));
-  lens = new Lens(renderer, scene, camera, strong);
+  lens = new Lens(renderer, scene, camera, strong, world.candle, glows);
   fit();
   window.addEventListener('resize', fit);
   // Everything is drawn once behind the dark, so nothing stutters when it first appears.
@@ -792,12 +1066,14 @@ const start = async (): Promise<void> => {
     for (const f of Object.values(cast)) f.root.position.set(player.at.x, 0, -1);
     frame(0.016);
   }
-  ember?.remove();
   if (import.meta.env.DEV) console.log('ready', Math.round(performance.now()));
+  // Sound is on from the start where the browser allows it, and otherwise from the first touch or key.
+  wake();
   void night();
   let last = performance.now();
   renderer.setAnimationLoop((now) => {
-    const dt = Math.min(0.05, (now - last) / 1000);
+    // The browser's clock for a frame can lie before our own when the machine is busy.
+    const dt = Math.min(0.05, Math.max(0, now - last) / 1000);
     const real = now - last;
     last = now;
     frame(dt);
@@ -805,7 +1081,10 @@ const start = async (): Promise<void> => {
     if (real < 700) { slow += real; frames++; }
     if (frames === 90 || slow > 2500) {
       const mean = slow / frames;
-      if (mean > 24 && ratio > 0.7) { ratio = Math.max(0.7, ratio * 0.82); fit(); }
+      // If the last step down did not help, the pixels were not to blame: they come back, and stay.
+      if (tried && mean > tried.mean * 0.93) { ratio = tried.ratio; tried = null; settled = true; fit(); }
+      else if (mean > 24 && ratio > 0.7 && !settled) { tried = { mean, ratio }; ratio = Math.max(0.7, ratio * 0.82); fit(); }
+      else tried = null;
       slow = frames = 0;
     }
   });
@@ -847,10 +1126,9 @@ if (import.meta.env.DEV) {
     frame(0.001);
     return `${time.toFixed(1)}s at ${player.at.x.toFixed(2)},${player.at.z.toFixed(2)} fade ${view.fade.toFixed(2)} done ${[...done].join()}`;
   };
-  Object.assign(window, { x: { go, ahead, alone, world, player, cast, light, view, mirror, sound, done, camera, renderer, lens: () => lens, frame, put, sit, hide, lunge, THREE, at: () => time } });
+  Object.assign(window, { x: { go, reach, supper, greeting, throughTheDoor, intoTheMirror, intoTheBarn, reset, every, ahead, alone, world, player, cast, light, view, mirror, sound, done, camera, renderer, lens: () => lens, frame, put, sit, hide, lunge, THREE, at: () => time } });
 }
 
 start().catch((reason: unknown) => {
-  document.querySelector('.ember')?.remove();
   console.error(reason);
 });

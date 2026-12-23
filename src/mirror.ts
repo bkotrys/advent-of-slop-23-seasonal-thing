@@ -92,11 +92,15 @@ export class Mirror {
     this.ghostScene.add(f.root);
   }
 
-  /** Asks for the camera. False when there is none, or the visitor says no. */
+  private visit = 0;
+  /** Asks for the camera. False when there is none, the visitor says no, or says yes when the mirror is already behind them. */
   async open(): Promise<boolean> {
     if (!navigator.mediaDevices?.getUserMedia) return false;
+    const visit = ++this.visit;
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 960 }, height: { ideal: 720 } }, audio: false });
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 960 }, height: { ideal: 720 } }, audio: false });
+      if (visit !== this.visit) { stream.getTracks().forEach((t) => t.stop()); return false; }
+      this.stream = stream;
     } catch (reason) {
       console.info('The mirror stays empty:', reason);
       return false;
@@ -127,6 +131,7 @@ export class Mirror {
   }
 
   close(): void {
+    this.visit++;
     this.stream?.getTracks().forEach((t) => t.stop());
     this.stream = null;
     this.video.srcObject = null;

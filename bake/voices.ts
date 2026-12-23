@@ -121,6 +121,18 @@ export class Voices {
       }));
     }
     this.whispers();
+    this.greeting();
+    // A wet finger dragged over boards: it sticks, slips and squeaks.
+    for (const k of [0, 1]) {
+      const a = reson(900 + k * 260, 500), b = reson(2300 + k * 400, 260);
+      let ph = 0;
+      this.put(`smear${k}`, 0.8, this.buffer(0.62, (t) => {
+        const env = Math.min(1, t * 22) * Math.min(1, (0.62 - t) * 7) * (0.6 + 0.4 * Math.sin(t * (31 + k * 9)));
+        ph += (150 + 90 * Math.sin(t * 13 + k)) / RATE;
+        const slip = Math.exp(-(ph % 1) * 9), n = rnd() * slip;
+        return (a(n) + b(n, 2100 + 700 * Math.sin(t * 9 + k * 2)) * 0.7 + rnd() * 0.04) * env;
+      }));
+    }
     // The scream: three rough throats, sliding, and noise over all of it.
     {
       const phase = [0, 0, 0];
@@ -166,7 +178,54 @@ export class Voices {
       this.modes([[698.46, 1, 2.1], [698.46 * 2.004, 0.25, 3], [698.46 * 5.41, 0.16, 9], [698.46 * 8.93, 0.06, 22]])(t) + rnd() * Math.exp(-t * 700) * 0.12));
   }
 
-  /** Whispered Polish, from noise shaped by the mouth: "chodź", "siadaj", "twoje miejsce", "już czas". */
+  /**
+   * "Merry Christmas", said aloud and slowly by three at once: a throat far too low, a whisper, and a child behind them.
+   * Pulses of air go through the four resonances of a mouth, one after another, while the mouth moves from sound to sound.
+   */
+  private greeting(): void {
+    type Sound = [f1: number, f2: number, f3: number, voice: number, air: number, hiss: number, hissAt: number, ms: number];
+    const said: Sound[] = [
+      [260, 1050, 2200, 0.45, 0.05, 0, 5500, 190], [560, 1780, 2500, 1, 0.12, 0, 5500, 260], [330, 1090, 1520, 0.75, 0.1, 0, 5500, 190], [290, 2230, 2950, 0.85, 0.12, 0, 5500, 480],
+      [290, 2000, 2700, 0, 0.12, 0, 5500, 240],
+      [300, 1500, 2100, 0, 0, 0, 1700, 80], [330, 1450, 2000, 0, 0.35, 0.8, 1750, 40], [330, 1120, 1560, 0.15, 0.55, 0.1, 1700, 70], [330, 1090, 1540, 0.8, 0.12, 0, 5500, 130],
+      [410, 1960, 2560, 1, 0.12, 0, 5500, 230], [320, 1700, 2600, 0, 0.05, 1, 5900, 230], [260, 1100, 2200, 0.45, 0.05, 0, 5500, 170],
+      [600, 1230, 2480, 0.9, 0.15, 0, 5500, 280], [320, 1600, 2600, 0, 0.05, 0.95, 5900, 620], [320, 1500, 2500, 0, 0.1, 0, 5900, 400],
+    ];
+    const total = said.reduce((s, p) => s + p[7], 0) / 1000;
+    const mouth = (size: number, pitch: (t: number) => number, voice: number, air: number): Float32Array => {
+      const y = [[0, 0], [0, 0], [0, 0], [0, 0]], now = [...said[0]!], hiss = reson(5900, 1700), burst = reson(1750, 700), wide = [70, 95, 150, 260];
+      let k = 0, end = said[0]![7] / 1000, ph = 0, beat = 0, wobble = 0, last = 0;
+      return this.buffer(total, (t) => {
+        if (t > end && k < said.length - 1) end += said[++k]![7] / 1000;
+        const p = said[k]!;
+        // The tongue takes about 40 ms to get there, the breath less.
+        for (let q = 0; q < 6; q++) now[q]! += (p[q]! - now[q]!) * (q < 3 ? 0.0009 : 0.0028);
+        wobble += (rnd() - wobble) * 0.002;
+        ph += (pitch(t) * (1 + wobble * 1.6)) / RATE;
+        if (ph >= 1) { ph -= 1; beat++; }
+        // One pulse of the throat. Every second one is weak: that is what makes it rattle.
+        const o = ph / 0.62, flow = o < 1 ? 6.75 * o * o * (1 - o) * (beat % 2 ? 0.5 : 1) : 0;
+        const pulse = (flow - last) * 24;
+        last = flow;
+        let s = pulse * now[3]! * voice + rnd() * (now[4]! * air + now[3]! * (0.05 + 0.5 * air) * (0.3 + flow)) * 0.35;
+        for (let q = 0; q < 4; q++) {
+          const f = (q < 3 ? now[q]! : 3500) * size, r = Math.exp((-Math.PI * wide[q]! * size) / RATE);
+          const B = 2 * r * Math.cos((TAU * f) / RATE), C = -r * r, m = y[q]!, out = (1 - B - C) * s + B * m[0]! + C * m[1]!;
+          m[1] = m[0]!;
+          m[0] = out;
+          s = out;
+        }
+        const n = rnd() * now[5]!;
+        return s + (p[6] > 3000 ? hiss(n) * 0.24 : burst(n) * 0.7);
+      });
+    };
+    const even = (d: Float32Array): Float32Array => { let top = 1e-6; for (const v of d) top = Math.max(top, Math.abs(v)); return d.map((v) => v / top); };
+    const low = even(mouth(0.86, (t) => 66 - 5.5 * t + 5 * Math.sin(t * 2.4), 1, 0.35)), whisper = even(mouth(1, () => 90, 0, 1.6)), child = even(mouth(1.3, (t) => 262 + 26 * Math.sin(t * 3.1) - 14 * t, 1, 0.5));
+    const at = (d: Float32Array, i: number): number => d[Math.max(0, Math.floor(i))] ?? 0;
+    this.put('say:merry', 1, this.buffer(total + 0.12, (_t, i) => Math.tanh(1.7 * at(low, i)) + 0.42 * at(whisper, i - 0.02 * RATE) + 0.2 * at(child, i - 0.075 * RATE)));
+  }
+
+  /** Whispered words, from noise shaped by the mouth: "come", "sit down", "your place", "it is time". */
   private whispers(): void {
     type Phone = [f1: number, f2: number, f3: number, breath: number, hiss: number, hissAt: number, ms: number];
     const P: Record<string, Phone> = {
@@ -175,10 +234,12 @@ export class Voices {
       x: [500, 1200, 2500, 0.8, 0.25, 1700, 130], S: [400, 1800, 2600, 0.05, 1, 3000, 150], s: [400, 1500, 2600, 0.02, 0.9, 6500, 130],
       C: [350, 2200, 3000, 0.1, 1, 3900, 190], t: [400, 1700, 2600, 0, 0, 4000, 55], T: [400, 1700, 2600, 0.1, 0.9, 4500, 35],
       d: [350, 1600, 2600, 0.25, 0.05, 3500, 55], w: [320, 800, 2300, 0.35, 0.15, 1500, 70], m: [280, 1000, 2200, 0.3, 0, 0, 90],
+      V: [640, 1190, 2400, 1, 0, 0, 150], n: [280, 1600, 2500, 0.3, 0, 0, 95], l: [360, 1200, 2700, 0.55, 0, 0, 80],
+      K: [450, 1500, 2500, 0.15, 0.9, 1800, 45], P: [400, 1100, 2400, 0.25, 0.5, 1200, 40],
       _: [500, 1500, 2500, 0, 0, 3000, 130],
     };
     const say: Record<string, string> = {
-      chodz: 'xooTC__', siadaj: 'Caadaaj_', miejsce: 'tTwoojee_mjeejstTsee_', czas: 'jjuuS_tTSaas_',
+      come: 'KxVVVmm__', sit: 'ssiit_daauwnn_', place: 'joou_Pleeeijss_', time: 'iit_iiss_tTaaaijmm_',
     };
     for (const [name, word] of Object.entries(say)) {
       const seq = [...word].map((c) => P[c]!);

@@ -8,11 +8,12 @@ A horror story for the browser, made for day 23, "Seasonal Thing", of
 At a Polish Christmas Eve supper one extra place is laid for an unexpected guest. It is the night before, there is a
 snowstorm outside, and somebody knocks.
 
-- There is no menu. You hold a candle. Look at a thing for a moment, or click it, and you go there: the front door,
-  the mirror or the barn.
-- Each path brings one guest to the table. After all three, supper begins.
-- Click or press a key once to hear it: browsers keep a page silent until then. Use headphones.
-- On a phone, drag or turn the phone to look around.
+- There is no menu. You stand in the room with a candle. Look with the mouse, walk with W A S D, or
+  click the place you want to go to: the front door, the mirror or the barn hatch.
+- On a phone, drag or turn the phone to look around, and tap to go.
+- Each path brings one guest to the table. After all three, supper begins, and then the house has a wish for you.
+- Sound is on. Most browsers keep a page silent until the first click or key, and the page tells you when that is so.
+  M, or the button in the corner, mutes it. Use headphones.
 
 It is loud and dark, with sudden screams, faces close up and flickering light.
 
@@ -48,11 +49,11 @@ not recorded and not sent anywhere. Without a camera the mirror shows the room w
   [MediaPipe selfie segmentation](https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter).
 - Drawing: [three.js](https://threejs.org).
 
-The guests, the cattle, the hand and every sound are made by the code in `src/figures.ts` and `bake/`.
+The guests, the cattle, the hand and every sound, the voices too, are made by the code in `src/` and `bake/`.
 
 ## How it was made
 
-Model: Claude Opus 5.6. Agent: Claude Code. Tokens: about 200,000 written and 500,000 read, plus 12 million read from cache.
+Model: Claude Opus 5.6. Agent: Claude Code. Tokens: about 380,000 written and 1.1 million read, plus 27 million read from cache.
 
 ## Commands
 
