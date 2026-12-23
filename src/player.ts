@@ -9,11 +9,12 @@ const turn = (from: number, to: number): number => {
 /** You: a pair of eyes that can turn, and that walk where the story takes them. */
 export class Player {
   readonly at = new THREE.Vector3(0.1, 1.62, 2.3);
-  /** Which way the eyes point when nobody turns them. */
-  heading = 0;
+  /** Where the eyes are, a blink behind where the hand has turned them. */
   yaw = 0;
-  pitch = -0.12;
-  /** 0 to 1: how much something else decides where you look. */
+  pitch = -0.08;
+  private wantYaw = 0;
+  private wantPitch = -0.08;
+  /** 0 to 1: how firmly something else turns your head. It stays where it was turned to. */
   pull = 0;
   readonly pullTo = new THREE.Vector3();
   lean = 0;
@@ -26,12 +27,12 @@ export class Player {
   dragged = false;
   private readonly go = new THREE.Vector2();
   onStep: () => void = () => {};
-  private mouse = new THREE.Vector2();
+  /** The middle of the view, which is where a mouse always points. */
+  private readonly middle = new THREE.Vector2();
   /** Where a finger last was. */
   private tap = new THREE.Vector2(0, 0);
-  private pointing = false;
-  private drift = 0;
-  private tilt = 0;
+  /** A mouse is used, and not a finger. */
+  pointing = false;
   private route: THREE.Vector3[] = [];
   private speed = 1;
   private pace = 0;
@@ -48,23 +49,23 @@ export class Player {
     window.addEventListener('pointermove', (e) => {
       if (e.pointerType === 'mouse') {
         this.pointing = true;
-        this.mouse.set((e.clientX / innerWidth) * 2 - 1, (e.clientY / innerHeight) * 2 - 1);
+        // A jump is the pointer coming back into the window, not a hand.
+        if (Math.hypot(e.movementX, e.movementY) < 260) this.turn(-e.movementX * 0.002, -e.movementY * 0.002);
       } else if (touch?.id === e.pointerId) {
         if (Math.hypot(e.clientX - touch.fromX, e.clientY - touch.fromY) > 9) this.dragged = true;
         this.tap.set((e.clientX / innerWidth) * 2 - 1, (e.clientY / innerHeight) * 2 - 1);
-        this.drift += ((e.clientX - touch.x) / innerWidth) * 1.9;
-        this.tilt = clamp(this.tilt + ((e.clientY - touch.y) / innerHeight) * 1.5, -0.8, 0.7);
+        this.turn(((e.clientX - touch.x) / innerWidth) * 1.9, ((e.clientY - touch.y) / innerHeight) * 1.5);
         touch.x = e.clientX;
         touch.y = e.clientY;
       }
     });
     surface.addEventListener('pointerdown', (e) => {
       this.dragged = false;
+      this.pointing = e.pointerType === 'mouse';
       this.tap.set((e.clientX / innerWidth) * 2 - 1, (e.clientY / innerHeight) * 2 - 1);
       if (e.pointerType !== 'mouse') touch = { id: e.pointerId, x: e.clientX, y: e.clientY, fromX: e.clientX, fromY: e.clientY };
     });
     for (const end of ['pointerup', 'pointercancel'] as const) window.addEventListener(end, () => (touch = null));
-    document.documentElement.addEventListener('pointerleave', () => this.mouse.multiplyScalar(0.4));
     // By place on the keyboard, so it is the same on every layout.
     window.addEventListener('keydown', (e) => { if (!e.metaKey && !e.ctrlKey && !e.altKey) this.keys.add(e.code); });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
@@ -81,27 +82,33 @@ export class Player {
     });
   }
 
-  /** The direction being looked at: under the pointer, or the middle of the view. */
+  /** By hand. While something else turns your head, your own neck is weak. */
+  private turn(yaw: number, pitch: number): void {
+    const own = 1 - 0.8 * this.pull;
+    this.wantYaw += yaw * own;
+    this.wantPitch = clamp(this.wantPitch + pitch * own, -1.2, 1.1);
+  }
+
+  /** The direction being pointed at: the middle of the view, or under the finger. */
   aim(): THREE.Vector3 {
-    const m = this.pointing ? this.mouse : this.tap;
+    const m = this.spot();
     const v = new THREE.Vector3(m.x, -m.y, 0.5);
     return v.unproject(this.camera).sub(this.camera.position).normalize();
   }
 
   /** The same on the screen, from -1 to 1. */
-  spot(): THREE.Vector2 { return this.pointing ? this.mouse : this.tap; }
+  spot(): THREE.Vector2 { return this.pointing ? this.middle : this.tap; }
 
   /** How far off the middle of the view a place is, in radians. */
   off(p: THREE.Vector3): number {
     return this.camera.getWorldDirection(new THREE.Vector3()).angleTo(p.clone().sub(this.camera.position));
   }
 
-  face(yaw: number): void {
-    this.heading = yaw;
-    this.drift = 0;
-    this.tilt = 0;
-    if (this.device) this.deviceZero = (this.deviceZero ?? 0) + this.device.yaw;
-    this.yaw = yaw - (this.pointing ? this.mouse.x * 0.9 : 0);
+  /** At once, as after a cut. */
+  face(yaw: number, pitch = -0.08): void {
+    if (this.device) { this.deviceZero = (this.deviceZero ?? 0) + this.device.yaw; this.device.yaw = 0; }
+    this.yaw = this.wantYaw = yaw;
+    this.pitch = this.wantPitch = pitch;
   }
 
   walk(route: [number, number][], speed = 0.95): Promise<void> {
@@ -138,13 +145,13 @@ export class Player {
     }
     const key = (...k: string[]): number => Number(k.some((c) => this.keys.has(c)));
     const side = key('KeyD') - key('KeyA'), ahead = key('KeyW', 'ArrowUp') - key('KeyS', 'ArrowDown');
-    this.drift -= (key('ArrowRight', 'KeyE') - key('ArrowLeft', 'KeyQ')) * dt * 1.7;
+    this.turn((key('ArrowLeft', 'KeyQ') - key('ArrowRight', 'KeyE')) * dt * 1.9, 0);
     this.walking = false;
     if (this.free) {
       if (side || ahead) { this.route = []; this.arrive = null; }
       const l = Math.hypot(side, ahead) || 1, s = Math.sin(this.yaw), c = Math.cos(this.yaw);
-      const wx = ((c * side - s * ahead) / l) * 1.25, wz = ((-s * side - c * ahead) / l) * 1.25;
-      const k = 1 - Math.exp(-dt * 6);
+      const wx = ((c * side - s * ahead) / l) * 1.5, wz = ((-s * side - c * ahead) / l) * 1.5;
+      const k = 1 - Math.exp(-dt * 10);
       this.go.x += (wx - this.go.x) * k;
       this.go.y += (wz - this.go.y) * k;
       const v = this.go.length();
@@ -160,24 +167,17 @@ export class Player {
       }
       if (this.route.length) this.walking = true;
     } else this.go.set(0, 0);
-    let yaw = this.heading + this.drift, pitch = -0.08 + this.tilt;
-    if (this.pointing) {
-      const edge = Math.max(0, Math.abs(this.mouse.x) - 0.7) / 0.3;
-      this.drift -= Math.sign(this.mouse.x) * edge * edge * dt * 1.9;
-      yaw -= this.mouse.x * 0.9;
-      pitch -= this.mouse.y * 0.6;
-    } else if (this.device) {
-      yaw += this.device.yaw;
-      pitch = this.device.pitch + this.tilt;
-    }
+    const tiltedYaw = this.device?.yaw ?? 0, tiltedPitch = this.device ? this.device.pitch + 0.08 : 0;
     if (this.pull > 0) {
       const v = this.pullTo.clone().sub(this.camera.position);
-      yaw += turn(yaw, Math.atan2(-v.x, -v.z)) * this.pull;
-      pitch += (Math.atan2(v.y, Math.hypot(v.x, v.z)) - pitch) * this.pull;
+      const k = 1 - Math.exp(-dt * 6 * Math.min(1, this.pull * 1.15));
+      this.wantYaw += turn(this.wantYaw + tiltedYaw, Math.atan2(-v.x, -v.z)) * k;
+      this.wantPitch += (Math.atan2(v.y, Math.hypot(v.x, v.z)) - this.wantPitch - tiltedPitch) * k;
     }
-    const k = 1 - Math.exp(-dt * 5.5);
-    this.yaw += turn(this.yaw, yaw) * k;
-    this.pitch += (clamp(pitch, -1.2, 1.1) - this.pitch) * k;
+    // Just enough softness to hide the steps of the mouse, too little to feel.
+    const k = 1 - Math.exp(-dt * 38);
+    this.yaw += turn(this.yaw, this.wantYaw + tiltedYaw) * k;
+    this.pitch += (clamp(this.wantPitch + tiltedPitch, -1.2, 1.1) - this.pitch) * k;
     const swing = this.gone * (Math.PI / 0.62), walking = Math.min(1, this.pace);
     const breath = Math.sin(this.time * 1.5) * 0.006;
     const c = this.camera;

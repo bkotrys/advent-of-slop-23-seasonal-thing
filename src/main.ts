@@ -275,7 +275,6 @@ const throughTheDoor = async (): Promise<void> => {
   world.outside.visible = true;
   sound.tension(0.3);
   await player.walk([...around(-1.28, -1.95), [-1.28, -1.95]]);
-  player.heading = 0;
   await pull(DOOR, 0.55, 1);
   sound.play('breath', DOOR.clone().add(new THREE.Vector3(0, 0.1, -0.4)), 1.2, 0.72);
   await wait(3.4);
@@ -431,9 +430,8 @@ const intoTheMirror = async (): Promise<void> => {
   sound.tension(0.25);
   let seen: boolean | null = null;
   // Asked for only now, on the way to the glass.
-  void mirror.open().then((yes) => (seen = yes));
+  void openMirror().then((yes) => (seen = yes));
   await player.walk([...around(1.74, MIRROR.z), [1.74, MIRROR.z]]);
-  player.heading = -Math.PI / 2;
   await pull(MIRROR, 0.8, 1.2);
   sound.play('breath', null, 0.35, 1.05);
   await until(() => seen !== null, 40);
@@ -497,7 +495,6 @@ const intoTheMirror = async (): Promise<void> => {
 const intoTheBarn = async (): Promise<void> => {
   sound.tension(0.3);
   await player.walk([...around(-1.95, HATCH.z), [-1.95, HATCH.z]]);
-  player.heading = Math.PI / 2;
   await pull(HATCH, 0.6, 0.8);
   sound.play('creak1', HATCH, 1, 0.9);
   await over(2.1, (u) => (world.hatch.rotation.y = Math.PI / 2 - 1.75 * smooth(u)));
@@ -748,65 +745,54 @@ const reset = (): void => {
   };
 };
 
-const spots: Record<Path, { at: THREE.Vector3; size: number }> = {
-  door: { at: DOOR, size: 0.62 }, mirror: { at: MIRROR, size: 0.6 }, barn: { at: HATCH, size: 0.62 },
+/** What can be gone to: its middle, and half its width and height. `along` is the axis it is flat on. */
+const spots: Record<Path, { at: THREE.Vector3; along: 'x' | 'z'; middle: number; wide: number; high: number }> = {
+  door: { at: DOOR, along: 'x', middle: 1.02, wide: 0.56, high: 1.06 },
+  mirror: { at: MIRROR, along: 'z', middle: MIRROR.y, wide: 0.46, high: 0.72 },
+  barn: { at: HATCH, along: 'z', middle: 0.97, wide: 0.56, high: 1.02 },
+};
+/** Whether a look from the eye lands on it. */
+const lands = (aim: THREE.Vector3, p: Path): boolean => {
+  const s = spots[p], across = s.along === 'x' ? 'z' : 'x', eye = camera.position;
+  const t = (s.at[across] - eye[across]) / aim[across];
+  return t > 0 && Math.abs(eye[s.along] + aim[s.along] * t - s.at[s.along]) < s.wide && Math.abs(eye.y + aim.y * t - s.middle) < s.high;
 };
 let press = false;
 const hud = new Hud(app);
 
 /** You walk about, and go to the thing you click, walk up to, or look at for long enough. */
 const choose = async (): Promise<Path> => {
-  let on: Path | null = null, held = 0, beat = 0;
-  let chosen: Path | null = null;
+  let chosen: Path | null = null, beat = 0;
   press = false;
   player.free = inTheRoom;
   hud.tell();
   const from = player.at.clone();
-  await new Promise<void>((ok) => every.push((dt) => {
-    // The middle of the view or the pointer: whichever is nearer to something.
-    const pointer = player.aim();
-    const aims = [camera.getWorldDirection(new THREE.Vector3()), pointer];
-    const missed = (a: THREE.Vector3, p: Path): number => {
-      const v = spots[p].at.clone().sub(camera.position);
-      return a.angleTo(v) / (Math.atan(spots[p].size / v.length()) * 1.2);
-    };
-    let now: Path | null = null, best = 1, under: Path | null = null;
+  every.push(() => {
+    const aim = player.aim();
+    let under: Path | null = null;
     for (const p of ['door', 'mirror', 'barn'] as const) {
       if (done.has(p)) continue;
-      const miss = Math.min(...aims.map((a) => missed(a, p)));
-      if (miss < best) { best = miss; now = p; }
-      if (missed(pointer, p) < 1.15) under = p;
-      const flat = Math.hypot(spots[p].at.x - player.at.x, spots[p].at.z - player.at.z);
-      if (flat < 1.05 && player.walking && miss < 1.6) { now = p; held = 9; }
+      const on = lands(aim, p);
+      if (on) under = p;
+      // You can also simply walk up to it.
+      if (on && player.walking && Math.hypot(spots[p].at.x - player.at.x, spots[p].at.z - player.at.z) < 1.05) chosen = p;
     }
-    if (now !== on) { on = now; held = Math.min(held, 0.3); }
-    // While you walk, a look is only a look.
-    held = Math.max(0, held + (on && !player.walking ? dt : -dt * 1.5));
-    if (press) {
-      if (under) { on = under; held = 9; }
-      else if (pointer.y < -0.12) {
-        const t = -camera.position.y / pointer.y;
-        const [x, z] = inTheRoom(camera.position.x + pointer.x * t, camera.position.z + pointer.z * t);
-        void player.walk([...around(x, z), [x, z]]);
-      }
+    if (press && under) chosen = under;
+    else if (press && aim.y < -0.12) {
+      const t = -camera.position.y / aim.y;
+      const [x, z] = inTheRoom(camera.position.x + aim.x * t, camera.position.z + aim.z * t);
+      void player.walk([...around(x, z), [x, z]]);
     }
     press = false;
     if (from.distanceTo(player.at) > 0.5) hud.learned();
-    const u = Math.min(1, Math.max(0, (held - 0.8) / 2.6));
-    hud.point(player.spot(), under || on ? 1 : 0, u);
-    player.lean = 0.2 * smooth(u);
-    view.fear = 0.45 * u;
-    if (u > 0.1 && time > beat) {
-      beat = time + 1 - u * 0.35;
-      sound.play('heart', null, 0.35 + u * 0.7);
-    }
-    if (on && u >= 1) { chosen = on; ok(); return true; }
-    return false;
-  }));
+    hud.point(player.spot(), Boolean(under));
+    if (under && time > beat) { beat = time + 1.05; sound.play('heart', null, 0.45); }
+    return chosen !== null;
+  });
+  await until(() => chosen !== null);
   player.free = null;
-  hud.point(null, 0, 0);
+  hud.point(null, false);
   hud.learned();
-  void over(1.4, (u) => { player.lean = 0.2 * (1 - u); view.fear = 0.45 * (1 - u); });
   return chosen!;
 };
 
@@ -932,7 +918,26 @@ const wake = (): void => {
   const motion = globalThis.DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> } | undefined;
   motion?.requestPermission?.().catch((reason: unknown) => console.info('No motion sensor:', reason));
 };
-renderer.domElement.addEventListener('click', () => { press = !player.dragged; });
+// The first click hands the mouse over to your eyes, Esc gives it back; every other click goes where you point.
+const page = renderer.domElement;
+let holds = 'requestPointerLock' in page, held = false, asking = false;
+const hold = (): void => { void Promise.resolve(page.requestPointerLock()).catch(() => {}); };
+const mouseIsYours = (): void => hud.held(held || !holds || asking || !matchMedia('(pointer: fine)').matches);
+document.addEventListener('pointerlockchange', () => { held = document.pointerLockElement === page; if (held) { once = true; asking = false; } mouseIsYours(); });
+// Where a page may not take the mouse, a click is a click.
+let once = false;
+document.addEventListener('pointerlockerror', () => { if (!once) holds = false; mouseIsYours(); });
+page.addEventListener('click', () => {
+  if (player.pointing && holds && !held) hold();
+  else press = !player.dragged;
+});
+mouseIsYours();
+/** The browser's own question needs the mouse, and then it is taken back. */
+const openMirror = async (): Promise<boolean> => {
+  const known = await navigator.permissions?.query({ name: 'camera' as PermissionName }).then((p) => p.state, () => 'prompt');
+  if (held && known === 'prompt') { asking = true; document.exitPointerLock(); }
+  return mirror.open(() => { if (asking) { asking = false; hold(); mouseIsYours(); } });
+};
 for (const what of ['pointerdown', 'pointerup', 'keydown', 'touchend'] as const) window.addEventListener(what, wake, { capture: true });
 hud.onMute = (quiet) => sound.mute(quiet);
 document.addEventListener('visibilitychange', () => {
@@ -1126,7 +1131,7 @@ if (import.meta.env.DEV) {
     frame(0.001);
     return `${time.toFixed(1)}s at ${player.at.x.toFixed(2)},${player.at.z.toFixed(2)} fade ${view.fade.toFixed(2)} done ${[...done].join()}`;
   };
-  Object.assign(window, { x: { go, reach, supper, greeting, throughTheDoor, intoTheMirror, intoTheBarn, reset, every, ahead, alone, world, player, cast, light, view, mirror, sound, done, camera, renderer, lens: () => lens, frame, put, sit, hide, lunge, THREE, at: () => time } });
+  Object.assign(window, { x: { go, spots, reach, supper, greeting, throughTheDoor, intoTheMirror, intoTheBarn, reset, every, ahead, alone, world, player, cast, light, view, mirror, sound, done, camera, renderer, lens: () => lens, frame, put, sit, hide, lunge, THREE, at: () => time } });
 }
 
 start().catch((reason: unknown) => {

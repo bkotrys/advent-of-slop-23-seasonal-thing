@@ -94,7 +94,7 @@ export class Mirror {
 
   private visit = 0;
   /** Asks for the camera. False when there is none, the visitor says no, or says yes when the mirror is already behind them. */
-  async open(): Promise<boolean> {
+  async open(answered: () => void = () => {}): Promise<boolean> {
     if (!navigator.mediaDevices?.getUserMedia) return false;
     const visit = ++this.visit;
     try {
@@ -104,9 +104,12 @@ export class Mirror {
     } catch (reason) {
       console.info('The mirror stays empty:', reason);
       return false;
+    } finally {
+      answered();
     }
     this.video.srcObject = this.stream;
-    await this.video.play();
+    try { await this.video.play(); } catch (reason) { console.info('The mirror was left:', reason); return false; }
+    if (visit !== this.visit) return false;
     const picture = new THREE.VideoTexture(this.video);
     this.u.tVideo!.value = picture;
     const a = this.video.videoWidth / this.video.videoHeight, m = 0.66 / 1.15;

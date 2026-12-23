@@ -10,13 +10,15 @@ export class Hud {
   private quiet = false;
   private blocked = false;
   private known = false;
+  private wanted = false;
+  private yours = true;
+  private readonly how = matchMedia('(pointer: coarse)').matches
+    ? 'Drag to look around. Tap the door, the mirror or the hatch to go there.'
+    : 'Mouse to look, W A S D to walk. Click the door, the mirror or the hatch to go there.';
 
   constructor(place: HTMLElement) {
     this.dot.className = 'dot';
     this.told.className = 'told';
-    this.told.textContent = matchMedia('(pointer: coarse)').matches
-      ? 'Drag to look around. Tap where you want to go: the door, the mirror, the hatch.'
-      : 'Look with the mouse. Walk with W A S D, or click where you want to go: the door, the mirror, the hatch.';
     this.button.className = 'sound';
     this.button.type = 'button';
     this.button.title = 'Mute (M)';
@@ -33,17 +35,23 @@ export class Hud {
     place.append(this.dot, this.told, this.button, this.hint);
   }
 
-  /** `on`: this can be used. `full`: how nearly it is chosen. */
-  point(at: THREE.Vector2 | null, on: number, full: number): void {
+  /** `on`: this can be used. */
+  point(at: THREE.Vector2 | null, on: boolean): void {
     this.dot.style.opacity = at ? '1' : '0';
     if (!at) return;
     this.dot.style.translate = `${((at.x + 1) / 2) * innerWidth}px ${((at.y + 1) / 2) * innerHeight}px`;
-    this.dot.style.setProperty('--on', String(on));
-    this.dot.style.setProperty('--full', full.toFixed(3));
+    this.dot.style.setProperty('--on', String(Number(on)));
   }
 
-  tell(): void { if (!this.known) this.told.classList.add('on'); }
-  learned(): void { this.known = true; this.told.classList.remove('on'); }
+  tell(): void { this.wanted = !this.known; this.line(); }
+  learned(): void { this.known = true; this.wanted = false; this.line(); }
+  /** Whether the mouse turns your head, or is still the browser's. */
+  held(yours: boolean): void { this.yours = yours; this.line(); }
+  private line(): void {
+    if (!this.yours) this.told.textContent = 'Click to look around with the mouse.';
+    else if (this.wanted) this.told.textContent = this.how;
+    this.told.classList.toggle('on', !this.yours || this.wanted);
+  }
 
   /** The browser keeps the page silent until it is touched. */
   silent(blocked: boolean): void {

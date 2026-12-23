@@ -1,5 +1,5 @@
 html, body { margin: 0; height: 100%; overflow: hidden; background: #000; overscroll-behavior: none; }
-canvas { position: fixed; inset: 0; display: block; cursor: none; touch-action: none; }
+canvas { position: fixed; inset: 0; display: block; touch-action: none; }
 /* The first picture is there at once, and its candle already burns. */
 canvas { opacity: 0; transition: opacity 0.9s; }
 canvas.live { opacity: 1; }
@@ -12,7 +12,7 @@ canvas.live { opacity: 1; }
 }
 .dot::before {
   content: ''; position: absolute; inset: 2px; border-radius: 50%; scale: calc(0.35 + 0.65 * var(--on, 0)); opacity: var(--on, 0); transition: scale 0.35s, opacity 0.35s;
-  background: conic-gradient(rgb(255 214 160) calc(var(--full, 0) * 1turn), rgb(255 214 160 / 0.28) 0);
+  background: rgb(255 214 160 / 0.85);
   mask: radial-gradient(closest-side, transparent 86%, #000 90%);
 }
 .told {

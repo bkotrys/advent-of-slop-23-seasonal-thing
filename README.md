@@ -8,8 +8,8 @@ A horror story for the browser, made for day 23, "Seasonal Thing", of
 At a Polish Christmas Eve supper one extra place is laid for an unexpected guest. It is the night before, there is a
 snowstorm outside, and somebody knocks.
 
-- There is no menu. You stand in the room with a candle. Look with the mouse, walk with W A S D, or
-  click the place you want to go to: the front door, the mirror or the barn hatch.
+- There is no menu. You stand in the room with a candle. Click once to look around with the mouse, Esc gives the mouse
+  back. Walk with W A S D. Point at the front door, the mirror or the barn hatch and click, or walk up to it.
 - On a phone, drag or turn the phone to look around, and tap to go.
 - Each path brings one guest to the table. After all three, supper begins, and then the house has a wish for you.
 - Sound is on. Most browsers keep a page silent until the first click or key, and the page tells you when that is so.
