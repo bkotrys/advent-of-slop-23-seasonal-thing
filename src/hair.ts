@@ -9,8 +9,8 @@ type Rgb = [number, number, number];
 export type Coat = {
   count: number; length: number; width: number;
   /** How far it hangs, how far it lies along the surface, how strongly it gathers in tufts, how much it curls: 0 to 1. */
-  fall: number; lie?: number; tuft?: number; curl?: number;
-  colors: [Rgb, Rgb]; keep?: (x: number, y: number, z: number) => boolean;
+  fall: number; lie?: number; /** How far it stands off the surface. */ out?: number; tuft?: number; curl?: number;
+  colors: [Rgb, Rgb]; /** Markings: how much lighter or darker it is at a place. */ tone?: (x: number, y: number, z: number) => number; keep?: (x: number, y: number, z: number) => boolean;
   loose?: number; cast?: boolean; rough?: number;
   /** Strewn on the ground, each its own way. */
   strewn?: boolean;
@@ -58,8 +58,9 @@ const plant = (from: THREE.BufferGeometry, o: Coat): THREE.InstancedBufferGeomet
     if (o.keep && !o.keep(at.x, at.y, at.z)) continue;
     out.normalize();
     // Combed down along the surface, and a little out of line.
-    way.set(0, -1, 0).addScaledVector(out, out.y).multiplyScalar(o.lie ?? 0.45).add(out);
-    way.x += (Math.random() - 0.5) * 0.55; way.y += (Math.random() - 0.5) * 0.55; way.z += (Math.random() - 0.5) * 0.55;
+    way.set(0, -1, 0).addScaledVector(out, out.y).multiplyScalar(o.lie ?? 0.45).addScaledVector(out, o.out ?? 1);
+    const stray = 0.55 * Math.min(1, 0.3 + (o.out ?? 1));
+    way.x += (Math.random() - 0.5) * stray; way.y += (Math.random() - 0.5) * stray; way.z += (Math.random() - 0.5) * stray;
     if (o.strewn) { const a = Math.random() * 6.283; way.set(Math.cos(a), 0.05 + 0.4 * Math.random() ** 3, Math.sin(a)); }
     way.normalize();
     // The tuft it belongs to: a point near it that its neighbours lean to as well.
@@ -72,7 +73,8 @@ const plant = (from: THREE.BufferGeometry, o: Coat): THREE.InstancedBufferGeomet
     dir.push(way.x * 127, way.y * 127, way.z * 127, 0);
     tuft.push(v.x, v.y, v.z);
     seed.push(o.length * (0.5 + 0.35 * kin + 0.4 * own), o.width * (0.55 + Math.random() * 0.7), own);
-    for (let c = 0; c < 3; c++) color.push(o.colors[0][c]! + (o.colors[1][c]! - o.colors[0][c]!) * tone);
+    const mark = o.tone?.(at.x, at.y, at.z) ?? 1;
+    for (let c = 0; c < 3; c++) color.push((o.colors[0][c]! + (o.colors[1][c]! - o.colors[0][c]!) * tone) * mark);
   }
   const g = new THREE.InstancedBufferGeometry();
   const base = ribbon(o.length > 0.05 ? 6 : 3);

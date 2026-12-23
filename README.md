@@ -53,7 +53,7 @@ The guests, the cattle, the hand and every sound, the voices too, are made by th
 
 ## How it was made
 
-Model: Claude Opus 5.6. Agent: Claude Code. Tokens: about 380,000 written and 1.1 million read, plus 27 million read from cache.
+Model: Claude Opus 5.6. Agent: Claude Code. Tokens: about 570,000 written and 1.7 million read, plus 42 million read from cache.
 
 ## Commands
 

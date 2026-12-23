@@ -8,6 +8,9 @@ type Spring = { x: number; v: number; to: number; k: number };
 
 /** Moves a point with the body, and gives back how it was turned. */
 export const limbs = /* glsl */ `
+  #ifdef SLEEVES
+    attribute vec2 arm;
+  #endif
   uniform vec3 uJoint[6], uArm[2], uSpine, uHip; uniform vec2 uWaist;
   mat3 turnX(float a){ float c = cos(a), s = sin(a); return mat3(1., 0., 0., 0., c, s, 0., -s, c); }
   mat3 turnY(float a){ float c = cos(a), s = sin(a); return mat3(c, 0., -s, 0., 1., 0., s, 0., c); }
@@ -19,6 +22,9 @@ export const limbs = /* glsl */ `
       vec3 S = uJoint[i * 3], E = uJoint[i * 3 + 1], H = uJoint[i * 3 + 2], a = E - S, b = H - E;
       float d = min(length(rest - S - a * clamp(dot(rest - S, a) / dot(a, a), 0., 1.)), length(rest - E - b * clamp(dot(rest - E, b) / dot(b, b), 0., 1.2)));
       float near = smoothstep(.165, .1, d) * step(0., rest.x * (float(i) * 2. - 1.) + .02);
+      #ifdef SLEEVES
+        near = i == 0 ? arm.x : arm.y;
+      #endif
       float upper = near * smoothstep(-.03, .17, dot(rest - S, normalize(a))), fore = near * smoothstep(-.09, .07, dot(rest - E, normalize(b)));
       mat3 e = turnX(-uArm[i].z * fore);
       p = E + e * (p - E);
@@ -58,7 +64,7 @@ export class Body {
   private readonly pins: { o: THREE.Object3D; at: THREE.Vector3; q: THREE.Quaternion; side: number }[] = [];
   private readonly joints: THREE.Vector3[];
   private readonly last = new THREE.Vector3(NaN);
-  private next = { weight: 0, head: 0, arm: 0, tilt: 3 + Math.random() * 6 };
+  private next = { weight: 0, head: 0, arm: 0, tilt: 3 + Math.random() * 6, blink: 1 };
   private wish = { lift: [[0, 0, 0], [0, 0, 0]] as V3[] };
   private t = Math.random() * 100;
   private gait = 0;
@@ -69,6 +75,11 @@ export class Body {
   jaw = 0;
   /** The jaw as it was last left to itself. */
   chewed = 0;
+  /** The eyelids: 0 open, 1 shut, below 0 torn wide. How long one blink takes, and whether it stares. */
+  lid = 0;
+  slow = 1;
+  stare = false;
+  private blink = 9;
   /** How far the shoulders follow a turned head. */
   turn = 0;
   onStep: () => void = () => {};
@@ -138,6 +149,10 @@ export class Body {
       if (Math.random() < 0.12) this.burst = 1;
     }
     this.burst = Math.max(0, this.burst - dt * 2.6);
+    if ((n.blink -= dt) < 0) { n.blink = Math.random() < 0.18 ? 0.34 * this.slow : 1.1 + Math.random() * 4.6; this.blink = 0; }
+    this.blink += dt / this.slow;
+    const b = this.blink, shut = b < 0.075 ? b / 0.075 : b < 0.115 ? 1 : Math.max(0, 1 - (b - 0.115) / 0.19);
+    this.lid += ((this.stare ? -0.35 : shut * shut * (3 - 2 * shut) + 0.05 * Math.sin(t * 0.7) - 0.16 * this.burst) - this.lid) * (1 - Math.exp(-dt * 60));
     const shake = this.burst * this.burst * Math.sin(t * 61) * w;
 
     // The walk comes from how fast it is being moved.

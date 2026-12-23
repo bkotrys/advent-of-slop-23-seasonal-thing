@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { cow, grip, trunk } from './figures';
+import type { Lid } from './faces';
 import { strands } from './hair';
 import { noise, scans, sculpt } from './sdf';
 import { Words } from './words';
@@ -142,7 +143,7 @@ export class World {
   readonly tableFlames = [new Flame(1), new Flame(0.92)];
   readonly lantern = new THREE.Group();
   readonly lanternFlame = new Flame(1.9);
-  readonly heads: { root: THREE.Object3D; eyes: THREE.MeshStandardMaterial; rest: number; high: number; flank: THREE.Object3D; big: number }[] = [];
+  readonly heads: { root: THREE.Object3D; eyes: THREE.MeshStandardMaterial; lids: Lid[]; rest: number; high: number; flank: THREE.Object3D; big: number }[] = [];
   readonly chairs: THREE.Object3D[] = [];
   readonly rat = new THREE.Group();
   readonly hour = { hand: null as THREE.Object3D | null, minute: null as THREE.Object3D | null };
@@ -569,7 +570,7 @@ export class World {
     barn.add(hay);
 
     [[-1, -2.2, 1], [-1, -0.2, 0.93], [-1, 1.8, 1.05], [1, -2.2, 1.04], [1, -0.2, 1], [1, 1.8, 0.95]].forEach(([s, z, k], i) => {
-      const { root, eyes } = cow(i % 2 === 0);
+      const { root, eyes, lids } = cow(i % 2 === 0);
       // The head turns at the shoulders; the body stands along the wall.
       const neck = new THREE.Group(), body = trunk();
       root.position.set(0, 0.1, 0.52);
@@ -581,7 +582,7 @@ export class World {
       }
       const rest = Math.PI - s! * 0.25;
       neck.rotation.y = rest;
-      this.heads.push({ root: neck, eyes, rest, high: neck.position.y, flank: body, big: 1.12 * k! });
+      this.heads.push({ root: neck, eyes, lids, rest, high: neck.position.y, flank: body, big: 1.12 * k! });
     });
     // Moonlight between the boards, seen in the dust.
     const beams: number[] = [], fade: number[] = [];

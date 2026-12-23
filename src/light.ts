@@ -26,6 +26,10 @@ const round = /* glsl */ `
     if (far > f || far < n) return 1.;
     vec3 d = l / far, t = normalize(cross(d, abs(d.x) > abs(d.z) ? vec3(0., 1., 0.) : vec3(1., 0., 0.))), b = cross(d, t);
     float phi = lpNoise(gl_FragCoord.xy) * 6.2831853, edge = far * .988 - .006;
+    #ifdef EYE
+      // An eye always finds some light, even under its lid.
+      edge -= .014; shadowIntensity *= .72;
+    #endif
     #ifdef HAIR
       // One strand is thinner than the edge of any shadow: a few samples do.
       float few = 0.;

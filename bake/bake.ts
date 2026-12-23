@@ -1,22 +1,35 @@
 // Makes public/a/shapes.bin and public/a/voices.mp3, which the page only plays back. `pnpm bake`; needs ffmpeg.
 import { execFileSync } from 'node:child_process';
-import { rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { deserialize, serialize } from 'node:v8';
 import { gzipSync } from 'node:zlib';
 import { cow, figure, grip, trunk } from '../src/figures';
 import { tape } from '../src/sdf';
+import type { Shape } from '../src/sdf';
 import { Voices } from './voices';
 
 const out = 'public/a';
 const parts = new Set(process.argv.slice(2));
 
-if (parts.has('shapes')) {
+// `bake shapes` makes everything. `make <names>` makes only those and keeps them; `pack` puts together what is kept.
+const kept = 'node_modules/.bake/kept';
+const all: Record<string, () => unknown> = { ...Object.fromEntries((['goat', 'bear', 'death', 'sack', 'child'] as const).map((who) => [who, () => figure(who)])), grip, ox: () => cow(true), cow: () => cow(false), trunk };
+if (parts.has('shapes') || parts.has('make')) {
   tape.recording = true;
-  for (const who of ['goat', 'bear', 'death', 'sack', 'child'] as const) figure(who);
-  grip();
-  cow(true);
-  cow(false);
-  trunk();
-  const head: Record<string, { n: number; i: number; min: number[]; size: number[] }> = {};
+  mkdirSync(kept, { recursive: true });
+  for (const [name, make] of Object.entries(all)) {
+    if (!parts.has('shapes') && !parts.has(name)) continue;
+    const from = performance.now();
+    tape.shapes.clear();
+    make();
+    writeFileSync(`${kept}/${name}`, serialize([...tape.shapes]));
+    console.log(name, tape.shapes.size, `${((performance.now() - from) / 1000).toFixed(1)} s`);
+  }
+}
+if (parts.has('shapes') || parts.has('pack')) {
+  tape.shapes.clear();
+  for (const name of Object.keys(all)) if (existsSync(`${kept}/${name}`)) for (const [key, s] of deserialize(readFileSync(`${kept}/${name}`)) as [string, Shape][]) tape.shapes.set(key, s);
+  const head: Record<string, { n: number; i: number; min: number[]; size: number[]; arm?: boolean }> = {};
   const chunks: Uint8Array[] = [];
   for (const [name, s] of tape.shapes) {
     const n = s.position.length / 3;
@@ -32,8 +45,9 @@ if (parts.has('shapes')) {
     const color = Uint8Array.from(s.color, (v) => Math.round(Math.sqrt(Math.min(1, Math.max(0, v))) * 255));
     // Neighbours in the list are neighbours in number, so the differences pack well.
     const index = Int32Array.from(s.index, (v, k) => v - (k ? s.index[k - 1]! : 0));
-    head[name] = { n, i: index.length, min, size };
-    for (const a of [position, normal, color, index]) chunks.push(new Uint8Array(a.buffer, a.byteOffset, a.byteLength));
+    head[name] = { n, i: index.length, min, size, ...(s.arm && { arm: true }) };
+    const arm = Uint8Array.from(s.arm ?? [], (v) => Math.round(v * 255));
+    for (const a of [position, normal, color, index, arm]) chunks.push(new Uint8Array(a.buffer, a.byteOffset, a.byteLength));
   }
   const json = new TextEncoder().encode(JSON.stringify(head));
   const packed = gzipSync(Buffer.concat([new Uint8Array(new Uint32Array([json.length]).buffer), json, ...chunks]), { level: 9 });

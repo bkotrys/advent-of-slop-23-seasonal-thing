@@ -188,11 +188,12 @@ const lunge = async (f: Figure): Promise<void> => {
   f.root.visible = true;
   f.head.rotation.set(0, 0, 0);
   const snout = f.who === 'goat' || f.who === 'bear';
-  const [near, rise, nod] = f.who === 'goat' ? [0.72, 0.03, -0.2] : f.who === 'bear' ? [0.52, -0.02, -0.02] : [0.36, -0.035, 0.03];
+  const [near, rise, nod] = f.who === 'goat' ? [0.72, 0.075, -0.4] : f.who === 'bear' ? [0.6, 0.02, -0.27] : [0.36, -0.035, 0.03];
   light.up = true;
+  f.body.stare = true;
   if (f.prop) f.prop.visible = false;
   f.body.act = { lean: 0.12, lift: [], palm: 0.9, lively: 0.5, free: 0.6, drum: 1 };
-  const claws: [number, number, number] = f.who === 'death' ? [0.85, 1.15, 1] : [1.15, 0.85, 1.15];
+  const claws: [number, number, number] = f.who === 'death' ? [0.85, 1.15, 1] : f.who === 'bear' ? [0.5, 0.75, 0.9] : [1.15, 0.85, 1.15];
   f.body.act.lift = [[...claws], [...claws]];
   f.body.snap();
   light.dim = 0.3;
@@ -222,6 +223,7 @@ const lunge = async (f: Figure): Promise<void> => {
   light.up = false;
   world.held.visible = true;
   f.eyes.emissiveIntensity = 0;
+  f.body.stare = false;
   hide(f);
   sound.tension(0, 0.4);
   sound.wind(0.0, 0, 0.6);
@@ -426,67 +428,96 @@ const throughTheDoor = async (): Promise<void> => {
 
 const intoTheMirror = async (): Promise<void> => {
   mirror.active = true;
-  mirror.set({ fog: 1, ghost: 0, front: 0, crack: 0 });
+  mirror.set({ fog: 1, ghost: 0, crack: 0 });
   sound.tension(0.25);
   let seen: boolean | null = null;
   // Asked for only now, on the way to the glass.
   void openMirror().then((yes) => (seen = yes));
-  await player.walk([...around(1.74, MIRROR.z), [1.74, MIRROR.z]]);
+  await player.walk([...around(1.74, MIRROR.z), [1.86, MIRROR.z]]);
   await pull(MIRROR, 0.8, 1.2);
   sound.play('breath', null, 0.35, 1.05);
   await until(() => seen !== null, 40);
   if (seen) mirror.you = 1;
-  await over(4, (u) => mirror.set({ fog: 1 - 0.93 * u }));
-  await wait(3.2);
-  const ghost = cast.death;
+  await over(4, (u) => mirror.set({ fog: 1 - 0.95 * u }));
+  await wait(2.4);
+  // You are moved a little to one side. Something needs the room.
+  if (seen) mirror.aside = 0.13;
+  await wait(1.6);
+  const ghost = cast.death, b = ghost.body, by = seen ? 1 : 0;
   mirror.setGhost(ghost);
   ghost.root.visible = true;
   ghost.root.rotation.set(0, 0, 0);
+  ghost.jaw?.rotation.set(0, 0, 0);
   if (ghost.prop) ghost.prop.visible = true;
-  ghost.body.act = { ...standing(), lively: 1.2 };
-  ghost.body.snap();
+  b.act = { ...standing(), lively: 0.7 };
+  b.snap();
   sound.musicBox(MIRROR.clone().add(new THREE.Vector3(2, 0, 0)), 0.9, 62, 0.5);
-  const stand = (x: number, z: number, drop: number, roll: number): void => {
-    ghost.root.position.set(x, -1.85 + drop, z);
-    ghost.head.rotation.set(0.05, -x * 0.35, roll);
+  /** Its face at this place in the glass, in metres from the middle of it, turned and tilted. */
+  const face = (x: number, y: number, z: number, nod: number, yaw: number, roll: number): void => {
+    ghost.root.position.set(x, y - 1.886, z);
+    ghost.head.rotation.set(nod, yaw, roll);
   };
-  for (const [x, z, drop, roll, hold] of [[0.72, -6, 0.32, 0, 3.4], [-0.45, -3.7, 0.24, -0.12, 3], [0.27, -2.2, 0.17, 0.16, 2.8], [0.185, -1.32, 0.12, 0.3, 3.4]] as const) {
-    await gutter(0.35, () => {
-      stand(x, z, drop, roll);
-      mirror.set({ ghost: 1 });
-    });
-    sound.play(pick(['step0', 'step1', 'step2']), MIRROR, 0.8, 0.7);
-    sound.tension(0.75 + z * 0.075, 1.5);
-    // In the glass it lays a hand on your shoulder.
-    if (z > -2) reach(ghost, 1.5, 0.05, 0.55, [0]);
-    await over(hold, (u) => { ghost.root.position.z = z + (z < -2 ? 0.75 : 0.12) * u; });
-  }
+  const flame = new THREE.Vector3(0.45, -0.35, -0.7);
+  // Far behind you, with its head down. Then it has heard you breathe.
+  mirror.gaze.copy(flame);
+  await gutter(0.35, () => { face(-0.42 * by, 0.28, -5, 0.6, 0, 0); mirror.set({ ghost: 1, blur: 0.02 }); });
+  sound.play('step0', MIRROR, 0.6, 0.6);
+  sound.tension(0.35, 1.5);
+  await over(3.6, (u) => face(-0.42 * by, 0.28, -5, 0.6 - 0.62 * smooth(Math.max(0, u * 2.2 - 1.2)), 0, 0));
+  await gutter(0.35, () => { face(-0.27 * by, 0.2, -2.9, 0.02, 0.1 * by, -0.06); mirror.set({ blur: 0.011 }); });
+  sound.play('step1', MIRROR, 0.8, 0.7);
+  sound.tension(0.55, 1.5);
+  await over(3.2, (u) => face(-0.27 * by, 0.2, -2.9 + 0.55 * u, 0.02, 0.1 * by, -0.06 - 0.1 * u));
+  await gutter(0.35, () => {
+    face(-0.155 * by, 0.13, -1.75, 0.05, 0.22 * by, -0.1);
+    mirror.set({ blur: 0.005 });
+    if (ghost.prop) ghost.prop.visible = false;
+  });
+  sound.play('step2', MIRROR, 0.8, 0.7);
+  sound.tension(0.7, 1.5);
+  await over(3, (u) => face(-0.155 * by, 0.13, -1.75 + 0.12 * u, 0.05, 0.22 * by, -0.1 - 0.12 * smooth(u)));
+  // It bends to your ear.
+  await gutter(0.35, () => { face(-0.1 * by, 0.1, -1.3, 0.02, 0.3 * by, -0.12); mirror.set({ blur: 0.0022 }); });
   const ear = camera.position.clone().add(new THREE.Vector3(-0.35, 0, 0.12));
   sound.play('breath', ear, 1.1, 0.85);
-  await wait(2.6);
+  await over(2.6, (u) => face(-0.1 * by, 0.1 - 0.03 * smooth(u), -1.3 + 0.08 * u, 0.02, (0.3 + 0.25 * smooth(u)) * by, -0.12 - 0.2 * smooth(u)));
   sound.play('say:come', ear, 1.5, 0.9);
-  await wait(1.6);
-  // Now the reflection stops. You do not.
+  await over(1.7, (u) => { if (ghost.jaw) ghost.jaw.rotation.x = 0.001 + 0.13 * Math.max(0, Math.sin(u * 17)) * Math.sin(Math.PI * u); });
+  // Now the reflection stops. You do not. And its eyes leave your picture and find you.
   sound.hush();
   sound.tension(0, 0.3);
   mirror.freeze(true);
-  await wait(3);
-  sound.play('knock', MIRROR, 0.8, 1.9);
-  await wait(1);
-  sound.play('knock', MIRROR, 1.1, 1.8);
-  await wait(0.7);
+  b.act.lively = 0.15;
+  await wait(1.9);
+  b.stare = true;
+  await over(0.09, (u) => mirror.gaze.copy(flame).multiplyScalar(1 - u));
+  await over(2.2, (u) => face(-0.1 * by, 0.07, -1.22, 0.02, (0.55 - 0.5 * smooth(u)) * by, -0.32));
+  // It stands where you stood.
+  await gutter(0.6, () => { mirror.close(); face(0.03, 0.015, -1.5, 0.1, 0, 0); mirror.set({ blur: 0.0008 }); });
+  await over(1.8, (u) => face(0.03, 0.015, -1.5, 0.1 - 0.12 * smooth(u), 0, 0.3 * smooth(u)));
+  // It lays a hand on the glass, from inside.
+  reach(ghost, 1.2, 0.3, 1.9, [0]);
+  void over(1.2, (u) => mirror.set({ pool: 9 - 6 * u }));
+  await wait(0.5);
+  for (const [gap, loud, rate] of [[1.1, 0.9, 1.9], [0.9, 1.15, 1.8], [0.62, 1.4, 1.6]] as const) {
+    await wait(gap);
+    b.act.lift[0] = [1.12, 0.3, 2.2];
+    await wait(0.14);
+    b.act.lift[0] = [1.28, 0.3, 1.75];
+    await wait(0.07);
+    sound.play('knock', MIRROR, loud, rate);
+    b.act.lift[0] = [1.2, 0.3, 1.9];
+  }
   sound.play('glass', MIRROR, 1.4);
-  sound.play('knock', MIRROR, 1.5, 1.5);
   mirror.set({ crack: 1 });
-  await over(1.1, (u) => {
-    ghost.root.position.set(0.21 * (1 - u), -1.79 - 0.03 * u, -1.32 + 0.5 * smooth(u));
-    ghost.head.rotation.set(0, 0, 0.3 * (1 - u));
-    mirror.set({ front: smooth(u) });
+  await over(0.75, (u) => {
+    face(0.03 * (1 - u), 0.015 - 0.02 * u, -1.5 + 0.82 * smooth(u), -0.02, 0, 0.3 * (1 - u));
+    if (ghost.jaw) ghost.jaw.rotation.x = 0.001 + 0.5 * smooth(u);
   });
-  mirror.close();
   light.dim = 0.01;
+  b.stare = false;
   await wait(0.6);
-  mirror.set({ ghost: 0, crack: 0 });
+  mirror.set({ ghost: 0, crack: 0, pool: 9 });
   mirror.active = false;
   sound.play('glass', null, 1);
   await lunge(ghost);
@@ -877,7 +908,7 @@ const night = async (): Promise<never> => {
       sound.wind(0.42, 0.06, 4);
       sound.tension(0.12 + done.size * 0.1, 6);
       mirror.active = !done.has('mirror');
-      mirror.set({ fog: 0.35, ghost: 0, front: 0 });
+      mirror.set({ fog: 0.35, ghost: 0 });
       void haunt(++calls);
       // By the clock and not by the frame, so a slow machine is not left in the dark.
       // The very first time you are simply there; the still that stood in for the room gives way to it.
@@ -967,6 +998,11 @@ const live = (f: Figure, dt: number): void => {
   b.turn = f.head.rotation.y * 0.3;
   b.move(dt, f.root.position, Boolean(f.prop?.visible), rock);
   f.skull.rotation.set(b.nod.x, b.nod.y, b.nod.z);
+  if (f.veil) {
+    f.veil.uNow.value.copy(f.head.quaternion).multiply(f.skull.quaternion);
+    f.veil.uLate.value.slerp(f.veil.uNow.value, 1 - Math.exp(-dt * 5));
+  }
+  for (const l of f.lids) l.o.rotation.x = l.open + (l.shut - l.open) * b.lid;
   if (f.jaw && (f.jaw.rotation.x === 0 || f.jaw.rotation.x === b.chewed)) f.jaw.rotation.x = b.chewed = b.jaw;
 };
 
@@ -1012,6 +1048,8 @@ const frame = (dt: number): void => {
     // They chew, look round, and throw their heads.
     const toss = Math.max(0, Math.sin(t * 0.47 + i) - 0.93) * 6;
     skull.rotation.set(0.11 * Math.sin(t * 0.7) + 0.035 * Math.sin(t * 5.2) * Math.max(0, Math.sin(t * 0.31)) - toss * Math.abs(Math.sin(t * 6)), 0.17 * Math.sin(t * 0.43) + 0.06 * Math.sin(t * 1.1), 0.09 * Math.sin(t * 0.57) + 0.02 * Math.sin(t * 5.2 + 1) + toss * 0.4 * Math.sin(t * 7));
+    const shut = h.eyes.emissiveIntensity > 0.05 ? 0 : Math.max(0, 1 - Math.abs(((t * 0.37 + i * 0.31) % 1) - 0.5) * 26) + 0.12;
+    for (const l of h.lids) l.o.rotation.x = l.shut * Math.min(1, shut);
     const breath = Math.sin(t * 1.9);
     h.root.position.y = h.high + 0.012 * breath;
     h.flank.scale.set(h.big * (1 + 0.03 * breath), h.big * (1 + 0.012 * breath), h.big);

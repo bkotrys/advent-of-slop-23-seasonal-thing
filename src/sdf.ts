@@ -62,7 +62,7 @@ export const noise = (x: number, y: number, z: number): number => {
 };
 
 /** Shapes take many seconds to make, so `pnpm bake` makes them and the page plays them back by name and order. */
-export type Shape = { position: Float32Array; normal: Float32Array; color: Float32Array; index: Uint32Array };
+export type Shape = { position: Float32Array; normal: Float32Array; color: Float32Array; index: Uint32Array; /** How much each point belongs to the left and to the right sleeve. */ arm?: Float32Array };
 export const tape = { name: '', count: 0, shapes: new Map<string, Shape>(), recording: false };
 /** Fills the tape from the file that `pnpm bake` wrote. */
 export const recall = async (address: string): Promise<void> => {
@@ -70,10 +70,10 @@ export const recall = async (address: string): Promise<void> => {
   if (!packed) throw new Error(`Nothing at ${address}`);
   const data = await new Response(packed.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
   const length = new DataView(data).getUint32(0, true);
-  const head = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, length))) as Record<string, { n: number; i: number; min: number[]; size: number[] }>;
+  const head = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, length))) as Record<string, { n: number; i: number; min: number[]; size: number[]; arm?: boolean }>;
   let at = 4 + length;
   const take = (bytes: number): ArrayBuffer => data.slice(at, (at += bytes));
-  for (const [name, { n, i, min, size }] of Object.entries(head)) {
+  for (const [name, { n, i, min, size, arm }] of Object.entries(head)) {
     const p = new Uint16Array(take(n * 6)), q = new Int8Array(take(n * 3)), c = new Uint8Array(take(n * 3)), d = new Int32Array(take(i * 4));
     const position = new Float32Array(n * 3), normal = new Float32Array(n * 3), color = new Float32Array(n * 3), index = new Uint32Array(i);
     for (let k = 0; k < n * 3; k++) {
@@ -82,7 +82,7 @@ export const recall = async (address: string): Promise<void> => {
       color[k] = (c[k]! / 255) ** 2;
     }
     for (let k = 0, v = 0; k < i; k++) index[k] = v += d[k]!;
-    tape.shapes.set(name, { position, normal, color, index });
+    tape.shapes.set(name, { position, normal, color, index, ...(arm && { arm: Float32Array.from(new Uint8Array(take(n * 2)), (v) => v / 255) }) });
   }
 };
 export const taped = (make: () => THREE.BufferGeometry): THREE.BufferGeometry => {
@@ -92,13 +92,14 @@ export const taped = (make: () => THREE.BufferGeometry): THREE.BufferGeometry =>
   if (known) {
     const g = new THREE.BufferGeometry();
     for (const name of ['position', 'normal', 'color'] as const) g.setAttribute(name, new THREE.BufferAttribute(known[name], 3));
+    if (known.arm) g.setAttribute('arm', new THREE.BufferAttribute(known.arm, 2));
     g.setIndex(new THREE.BufferAttribute(known.index, 1));
     return g;
   }
   const g = make();
   if (tape.recording) {
     const part = (name: string): Float32Array => new Float32Array(g.getAttribute(name).array);
-    tape.shapes.set(key, { position: part('position'), normal: part('normal'), color: part('color'), index: new Uint32Array(g.index!.array) });
+    tape.shapes.set(key, { position: part('position'), normal: part('normal'), color: part('color'), index: new Uint32Array(g.index!.array), ...(g.hasAttribute('arm') && { arm: part('arm') }) });
   }
   return g;
 };
@@ -112,7 +113,7 @@ export const named = <T>(name: string, make: () => T): T => {
 
 export const sculpt = (...a: Parameters<typeof carve>): THREE.BufferGeometry => taped(() => carve(...a));
 
-const carve = (
+export const carve = (
   f: Sdf,
   min: [number, number, number],
   max: [number, number, number],
@@ -220,28 +221,36 @@ const carve = (
 export const scans: Record<string, { d: THREE.Texture; n: THREE.Texture }> = {};
 export const air = { uLife: { value: 0 }, uGale: { value: 0 } };
 /** Cloth, hair and straw are never still: they breathe with the body and give to the wind. `loose` is in metres. */
-const alive = (loose: number, body: boolean): string => `
+const alive = (loose: number, body: boolean, veil = false): string => `
   { ${body ? 'transformed = bodyAt;' : ''} float ph = modelMatrix[3].x * 3.1 + modelMatrix[3].z * 2.3, y = position.y;
-    float low = clamp(1. - y / 1.25, 0., 1.), chest = exp(-pow((y - 1.18) / .3, 2.));
+    float low = ${veil ? '.7 - .7 * smoothstep(-.5, -.06, y)' : 'clamp(1. - y / 1.25, 0., 1.)'}, chest = ${veil ? '0.' : 'exp(-pow((y - 1.18) / .3, 2.))'};
     transformed += normalize(objectNormal) * chest * ${body ? '.011 * uBreath' : '.006 * sin(uLife * 1.45 + ph)'};
     float wave = sin(uLife * 1.1 + y * 2.6 + ph) + .5 * sin(uLife * 2.7 + y * 5. + position.x * 6. + ph * 2.);
     float gale = uGale * (sin(uLife * 5.3 + y * 7. + position.x * 9.) + .6 * sin(uLife * 9.1 + position.z * 14.));
     transformed.xz += vec2(wave + gale * 1.6, .6 * cos(uLife * .9 + y * 3. + ph) + gale) * low * ${loose.toFixed(4)};
   }`;
-export const enliven = (shader: { uniforms: Record<string, THREE.IUniform>; vertexShader: string }, loose: number, body?: Body, depth = false): void => {
-  Object.assign(shader.uniforms, air, body?.uniforms);
+/** Cloth on a head. At the top it goes where the head goes, on the shoulders it lies still, and between them it comes a little later. */
+export type Veil = { uNow: { value: THREE.Quaternion }; uLate: { value: THREE.Quaternion } };
+const veiled = /* glsl */ `
+  uniform vec4 uNow, uLate;
+  vec4 veil(float y){
+    vec4 q = normalize(mix(uLate, uNow, smoothstep(-.17, .05, y)));
+    return normalize(mix(vec4(0., 0., 0., 1.), q, smoothstep(-.34, -.05, y))); }
+  vec3 turned(vec4 q, vec3 v){ return v + 2. * cross(q.xyz, cross(q.xyz, v) + q.w * v); }`;
+export const enliven = (shader: { uniforms: Record<string, THREE.IUniform>; vertexShader: string }, loose: number, body?: Body, depth = false, sleeves = false, veil?: Veil): void => {
+  Object.assign(shader.uniforms, air, body?.uniforms, veil);
   const go = 'vec3 bodyAt = position; mat3 bodyTurn = limbs(bodyAt);';
   shader.vertexShader = shader.vertexShader
-    .replace('#include <common>', `#include <common>\nuniform float uLife, uGale, uBreath;${body ? limbs : ''}`)
-    .replace('#include <beginnormal_vertex>', body && !depth ? `#include <beginnormal_vertex>\n${go} objectNormal = bodyTurn * objectNormal;` : '#include <beginnormal_vertex>')
-    .replace('#include <begin_vertex>', `#include <begin_vertex>\n${body && depth ? `${go} vec3 objectNormal = bodyTurn * normal;` : depth ? 'vec3 objectNormal = normal;' : ''}${alive(loose, Boolean(body))}`);
+    .replace('#include <common>', `#include <common>\nuniform float uLife, uGale, uBreath;${body ? (sleeves ? `\n#define SLEEVES${limbs}` : limbs) : ''}${veil ? veiled : ''}`)
+    .replace('#include <beginnormal_vertex>', body && !depth ? `#include <beginnormal_vertex>\n${go} objectNormal = bodyTurn * objectNormal;` : `#include <beginnormal_vertex>${veil ? '\nobjectNormal = turned(veil(position.y), objectNormal);' : ''}`)
+    .replace('#include <begin_vertex>', `#include <begin_vertex>\n${veil ? 'transformed = turned(veil(position.y), transformed);\n' : ''}${body && depth ? `${go} vec3 objectNormal = bodyTurn * normal;` : depth ? 'vec3 objectNormal = normal;' : ''}${alive(loose, Boolean(body), Boolean(veil))}`);
 };
 
 /** What a bent body throws its shadow with. */
-export const shade = (loose: number, body: Body): THREE.Material => {
+export const shade = (loose: number, body?: Body, sleeves = false, veil?: Veil): THREE.Material => {
   const d = new THREE.MeshDepthMaterial({ side: THREE.DoubleSide });
-  d.onBeforeCompile = (shader) => enliven(shader, loose, body, true);
-  d.customProgramCacheKey = () => `shade${loose}`;
+  d.onBeforeCompile = (shader) => enliven(shader, loose, body, true, sleeves, veil);
+  d.customProgramCacheKey = () => `shade${loose}${sleeves}${Boolean(body)}${Boolean(veil)}`;
   return d;
 };
 
@@ -279,8 +288,10 @@ export const solid = (o: {
   grain: [number, number, number]; bump: number; roughness: number; weave?: number; contrast?: number; double?: boolean;
   /** A scan, how many metres one repeat of it covers, and how deep its threads are. */
   scan?: { name: string; size: number; deep: number }; loose?: number; crack?: number;
+  /** How far light goes into it, as into skin: 0 to 1. */
+  flesh?: number;
   /** What bends it, and for a hand what bends its fingers. */
-  body?: Body; fingers?: Record<string, THREE.IUniform>;
+  body?: Body; sleeves?: boolean; veil?: Veil; fingers?: Record<string, THREE.IUniform>;
 }): THREE.MeshStandardMaterial => {
   const material = new THREE.MeshStandardMaterial({
     vertexColors: true, roughness: o.roughness, metalness: 0, side: o.double ? THREE.DoubleSide : THREE.FrontSide,
@@ -306,6 +317,10 @@ export const solid = (o: {
           float det = dot(sx, r1);
           vec2 dh = vec2(dFdx(gs), dFdy(gs)) * ${o.bump.toFixed(5)};
           normal = normalize(abs(det) * normal - sign(det) * (dh.x * r1 + dh.y * r2)); }`);
+    // Light goes in, and comes out red a little way past the edge of the shade.
+    if (o.flesh) shader.fragmentShader = shader.fragmentShader.replace('#include <lights_physical_pars_fragment>', THREE.ShaderChunk.lights_physical_pars_fragment.replace('vec3 diffuseBRDF = BRDF_Lambert( material.diffuseContribution );',
+      `vec3 diffuseBRDF = BRDF_Lambert( material.diffuseContribution );
+      vec3 seep = vec3(.42, .19, .11) * ${o.flesh.toFixed(2)}; irradiance = clamp((dot(geometryNormal, directLight.direction) + seep) / (1. + seep), 0., 1.) * directLight.color;`));
     const cover = o.scan && scans[o.scan.name];
     if (o.scan && cover) {
       Object.assign(shader.uniforms, { tScan: { value: cover.d }, tThread: { value: cover.n } });
@@ -322,7 +337,7 @@ export const solid = (o: {
             vec3 bend = tw.x * vec3(0., nx.y, nx.x) + tw.y * vec3(ny.x, 0., ny.y) + tw.z * vec3(nz.x, nz.y, 0.);
             normal = normalize(normal + (viewMatrix * vec4(bend, 0.)).xyz * ${o.scan.deep.toFixed(3)}); }`);
     }
-    if (o.loose) enliven(shader, o.loose, o.body);
+    if (o.loose) enliven(shader, o.loose, o.body, false, o.sleeves, o.veil);
     if (o.fingers) {
       Object.assign(shader.uniforms, air, o.fingers);
       // Each finger closes a little on its own.
